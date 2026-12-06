@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>逆节奏 · Anti-Rhythm</title>
+<title>ANTI-RHYTHM</title>
 <style>
   :root { color-scheme: dark; --ink: #102527; --panel: #172f31; --paper: #f4efdb; --mint: #9fc4ae; --orange: #ff8054; }
   * { box-sizing: border-box; }
@@ -20,7 +20,6 @@
   button:focus-visible { outline: 3px solid var(--paper); outline-offset: 3px; }
   .heading { align-items: end; margin: 22px 0 14px; }
   h1 { margin: 0; font-size: clamp(2.6rem, 6vw, 4.4rem); line-height: 1.1; letter-spacing: -.055em; }
-  .en { color: var(--mint); font-size: clamp(12px, 2vw, 20px); margin-left: 14px; letter-spacing: -.03em; white-space: nowrap; }
   .tempo { white-space: nowrap; color: var(--orange); font-weight: 700; }
   .instrument { background: var(--panel); border: 1px solid #526c64; border-radius: 5px; overflow: hidden; }
   .readout { padding: 10px 16px; font-size: 14px; }
@@ -45,19 +44,20 @@
     padding: 13px 22px; font: 750 17px system-ui, sans-serif; touch-action: manipulation; user-select: none; }
   #action:active { transform: translateY(1px); }
   @media (max-width: 590px) {
-    .heading { margin: 16px 0 12px; } .en { display: block; margin: 4px 0 0; }
+    .heading { margin: 16px 0 12px; flex-wrap: wrap; gap: 4px 16px; }
+    .readout { flex-wrap: wrap; gap: 4px 12px; }
     .controls { align-items: stretch; flex-direction: column; gap: 12px; } #action { width: 100%; }
   }
 </style>
 </head>
 <body>
 <main>
-  <header><span class="brand mono"><i class="mark" aria-hidden="true"></i> TRIJAM #401</span><button id="sound" aria-pressed="true">声音 开</button></header>
-  <div class="heading"><h1>逆节奏<span class="en mono" lang="en">ANTI-RHYTHM</span></h1><span class="tempo mono" id="tempo"></span></div>
-  <section class="instrument" aria-label="赛道">
-    <div class="readout"><b id="levelName"></b><span>距离 <b id="distance"></b></span><span>剩余 <b id="timer"></b></span></div>
+  <header><span class="brand mono"><i class="mark" aria-hidden="true"></i> TRIJAM #401</span><button id="sound" aria-pressed="true">Sound on</button></header>
+  <div class="heading"><h1>ANTI-RHYTHM</h1><span class="tempo mono" id="tempo"></span></div>
+  <section class="instrument" aria-label="Bridge course">
+    <div class="readout"><b id="levelName"></b><span>Distance <b id="distance"></b></span><span>Time <b id="timer"></b></span></div>
     <div class="stage">
-      <canvas id="scene" aria-label="勇者沿桥面向方格旗跳跃。魔王随音乐重音现身，公主在拍间提示。"></canvas>
+      <canvas id="scene" aria-label="Jump across the bridge to the flag. The Demon King calls on strong beats. The Princess offers hints in the gaps."></canvas>
       <div class="story-card" id="storyCard" aria-live="polite">
         <span class="mono" id="storyPage"></span><h2 id="storyTitle"></h2><p id="storyText"></p>
       </div>
@@ -65,11 +65,11 @@
     <div class="meter"><div id="progress"></div></div>
   </section>
   <div class="controls">
-    <div><h2 id="status" role="status">按空格翻页。</h2><p id="hint"></p></div>
-    <button id="action">下一页 →</button>
+    <div><h2 id="status" role="status">Press Space to continue.</h2><p id="hint"></p></div>
+    <button id="action">Next →</button>
   </div>
-  <div class="shortcuts"><small class="mono">D · 节拍调试</small>
-    <button id="hintToggle" aria-pressed="false" aria-keyshortcuts="H">H · 跳跃提示 关</button>
+  <div class="shortcuts"><small class="mono">D · Timing debug</small>
+    <button id="hintToggle" aria-pressed="false" aria-keyshortcuts="H">H · Jump hints off</button>
   </div>
   <output id="debug" class="mono" hidden></output>
 </main>
@@ -79,9 +79,9 @@
 // ── CONFIG ── HIT_WINDOW 和 airTime 以秒计，乐谱内的时长以拍计。
 const CONFIG = {
   levels: [
-    { name: '教学关', bpm: 80, goalSteps: 12, timeLimit: 25, slipSteps: 1, lure: 0.40, guideEvery: 1 },
-    { name: '魔王关', bpm: 110, goalSteps: 24, timeLimit: 20, slipSteps: 2, lure: 1, guideEvery: 4 },
-    { name: '终章', bpm: 140, goalSteps: 24, timeLimit: 22, slipSteps: 2, lure: 1, guideEvery: 4 }
+    { name: 'Tutorial', bpm: 80, goalSteps: 12, timeLimit: 25, slipSteps: 1, lure: 0.40, guideEvery: 1 },
+    { name: 'Demon King', bpm: 110, goalSteps: 24, timeLimit: 60, slipSteps: 2, lure: 1, guideEvery: 4 },
+    { name: 'Finale', bpm: 140, goalSteps: 24, timeLimit: 22, slipSteps: 2, lure: 1, guideEvery: 4 }
   ],
   // [音高, 持续拍数, 是否重音]。R 占用时间但不发声；每首播完自动从头循环。
   music: [
@@ -109,10 +109,12 @@ let levelIndex = 0;
 let level = CONFIG.levels[levelIndex];
 let beat = 60 / level.bpm;
 const story = [
-  ['埋伏', '勇者踏上吊桥，脚下响起一声鼓。他还没想动，右脚已经抬了起来。'],
-  ['魔王', '“听见了吗？下一声，跳。” 藏在桥底的魔王把咒语编进鼓点，每逢重音，就把勇者的意志夺走一点。'],
-  ['公主', '两声鼓之间，公主的声音挤了进来：“别急着合拍。等那声重音过去，再自己选时机。听我的，跳过来。”']
+  ['The curse', 'The Demon King has cursed our hero. Now the beat itself bends his will.'],
+  ['The whisper', 'Every strong beat is a whisper: jump now… just once… do it.'],
+  ['The Princess', 'But the Princess is still fighting for him. Listen between the beats.']
 ];
+const demonTaunts = ['Intrusive thoughts won.', 'Gotcha.', "You couldn't resist."];
+const demonLures = ['Jump…', 'Just once…', 'NOW!'];
 const el = id => document.getElementById(id);
 const canvas = el('scene');
 const ctx = canvas.getContext('2d');
@@ -197,12 +199,12 @@ function autoHintsActive(t) {
   return (game.phase === 'playing' || game.phase === 'paused') && assistUntil > 0 && t < assistUntil;
 }
 function updateHintControl(t) {
-  const state = manualHints ? '常开' : autoHintsActive(t) ? '援助中' : '关';
-  const label = 'H · 跳跃提示 ' + state;
+  const state = manualHints ? 'on' : autoHintsActive(t) ? 'assisted' : 'off';
+  const label = 'H · Jump hints ' + state;
   const button = el('hintToggle');
   if (button.textContent === label) return;
   button.textContent = label;
-  button.setAttribute('aria-pressed', String(state !== '关'));
+  button.setAttribute('aria-pressed', String(state !== 'off'));
 }
 function toggleHints() {
   const t = game.phase === 'playing' ? elapsed() : game.heldTime;
@@ -319,8 +321,8 @@ function step() {
   const { delta } = nearestAccent(t);
   const ms = Math.round(delta * 1000);
   el('debug').textContent = Number.isFinite(ms)
-    ? '最近一次输入距重音 ' + (ms > 0 ? '+' : '') + ms + ' ms（负值提前，正值滞后）'
-    : '本段没有重音';
+    ? 'Last input: ' + (ms > 0 ? '+' : '') + ms + ' ms from accent (− early, + late)'
+    : 'No accents in this section.';
   settleJump(t);
   if (game.phase !== 'playing' || t < 0 || t >= level.timeLimit) return;
   // 同一个拍间只结算一次，长按和连点都不能连续刷步数。
@@ -335,10 +337,10 @@ function step() {
     game.steps = Math.max(0, game.steps - level.slipSteps);
     // 本拍输入已用掉，从下一次确实允许起跳的时刻开始计数。
     grantHints((interval + 1) * beat);
-    el('status').textContent = '魔王：“Intrusive thoughts won.”';
+    el('status').textContent = demonTaunts[Math.floor(Math.random() * demonTaunts.length)];
   } else {
     game.jump = { start: t };
-    el('status').textContent = '跃过一格！';
+    el('status').textContent = 'Clear jump!';
   }
 }
 function act() {
@@ -361,7 +363,7 @@ window.addEventListener('keydown', event => {
 el('sound').addEventListener('click', async () => {
   muted = !muted;
   el('sound').setAttribute('aria-pressed', String(!muted));
-  el('sound').textContent = muted ? '声音 关' : '声音 开';
+  el('sound').textContent = muted ? 'Sound off' : 'Sound on';
   // 静音起步的局使用原时钟直到结束，启用声音时将时钟原点同步过去。
   if (!muted && !audio && game.phase === 'playing') {
     pause();
@@ -420,7 +422,7 @@ function drawVoices(w, h, t, phase, pulse, accent) {
   ctx.lineWidth = 3 + level.lure * 9;
   ctx.strokeRect(0, 0, w, h);
   if (t >= 0 && (temptation || hold || jumpHint)) {
-    const words = temptation ? ['按啊…', '就按一下…'][accent.index % 2] : hold ? '忍住' : '就是现在';
+    const words = temptation ? demonLures[accent.index % demonLures.length] : hold ? 'Hold it…' : 'Now!';
     const x = temptation ? w * 0.7 : w * 0.30;
     const y = h * 0.23 - phase * 6;
     ctx.globalAlpha = temptation ? 0.6 + 0.4 * level.lure : 1;
@@ -509,8 +511,8 @@ function tick() {
   settleJump(t);
   if (game.phase !== 'playing') return;
   if (t >= level.timeLimit) { finish(false); return; }
-  if (t < 0) el('status').textContent = '听鼓准备 · ' + Math.ceil(-t / beat);
-  else if (game.lastPress === -Infinity) el('status').textContent = '重音忍住，空隙起跳。';
+  if (t < 0) el('status').textContent = 'Count in · ' + Math.ceil(-t / beat);
+  else if (game.lastPress === -Infinity) el('status').textContent = 'Jump between strong beats.';
   paint(t, true);
   frame = requestAnimationFrame(tick);
 }
@@ -526,13 +528,13 @@ async function begin() {
     Object.assign(game, { steps: 0, jump: null, lastInterval: -1, lastPress: -Infinity, slipped: false });
     assistUntil = 0;
     if (levelIndex === 0) grantHints(0);
-    el('debug').textContent = '等待跳跃输入…';
+    el('debug').textContent = 'Waiting for a jump…';
   }
-  el('hint').textContent = '按空格或点按钮跳一格。踩中重音退 ' + level.slipSteps + ' 格，落地后才能再跳。';
+  el('hint').textContent = `Press Space or tap Jump. On a strong beat, slip back ${level.slipSteps} ${level.slipSteps === 1 ? 'space' : 'spaces'}. Land before jumping again.`;
   game.phase = 'playing';
   game.start = now() - t;
-  el('action').textContent = '跳跃 · 空格';
-  el('status').textContent = '重音忍住，空隙起跳。';
+  el('action').textContent = 'Jump · Space';
+  el('status').textContent = 'Jump between strong beats.';
   startBeats(t);
   if (document.hidden) pause();
   else tick();
@@ -544,8 +546,8 @@ function pause() {
   stopBeats();
   cancelAnimationFrame(frame);
   paint(game.heldTime, false);
-  el('status').textContent = '已暂停';
-  el('action').textContent = '继续挑战 →';
+  el('status').textContent = 'Paused';
+  el('action').textContent = 'Resume →';
 }
 function finish(won) {
   game.heldTime = won ? game.lastPress + CONFIG.airTime : level.timeLimit;
@@ -555,11 +557,11 @@ function finish(won) {
   cancelAnimationFrame(frame);
   paint(game.heldTime, false);
   if (nextLevel) {
-    el('status').textContent = '公主：“很好。前面那座桥，他会敲得更快。”';
-    el('action').textContent = '进入第 ' + (levelIndex + 2) + ' 关 →';
+    el('status').textContent = 'The Princess whispers, “He plays faster on the next bridge.”';
+    el('action').textContent = 'Start level ' + (levelIndex + 2) + ' →';
   } else {
-    el('status').textContent = won ? '鼓声还在。勇者自己选了落脚的地方。' : '时间到，还差 ' + (level.goalSteps-game.steps) + ' 格。';
-    el('action').textContent = won ? '从教学关再玩 ↻' : '重试本关 ↻';
+    el('status').textContent = won ? 'The drums play on. The hero chooses his own steps.' : "Time’s up! Distance: " + game.steps + ' / ' + level.goalSteps;
+    el('action').textContent = won ? 'Play again ↻' : 'Retry level ↻';
   }
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
@@ -576,14 +578,14 @@ function selectLevel(index) {
   el('levelName').textContent = (index + 1) + ' / ' + CONFIG.levels.length + ' · ' + level.name;
 }
 function showStory(page) {
-  el('storyPage').textContent = '序章 · ' + (page + 1) + ' / ' + story.length;
+  el('storyPage').textContent = 'Prologue · ' + (page + 1) + ' / ' + story.length;
   el('storyTitle').textContent = story[page][0];
   el('storyText').textContent = story[page][1];
-  el('action').textContent = page === story.length - 1 ? '进入教学关 →' : '下一页 →';
+  el('action').textContent = page === story.length - 1 ? 'Start tutorial →' : 'Next →';
 }
 selectLevel(0);
 showStory(0);
-el('debug').textContent = '等待跳跃输入…';
+el('debug').textContent = 'Waiting for a jump…';
 paint(0, false);
 </script>
 </body>
