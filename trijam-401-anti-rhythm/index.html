@@ -26,6 +26,14 @@
   .readout { padding: 10px 16px; font-size: 14px; }
   .readout b { font-weight: 650; color: var(--mint); font-variant-numeric: tabular-nums; }
   canvas { width: 100%; height: clamp(170px, 32vh, 330px); display: block; background: #a8bfa9; }
+  .stage { position: relative; }
+  .story-card { position: absolute; inset: 0; display: grid; align-content: center; gap: 8px;
+    padding: 12px clamp(16px, 5vw, 56px); background: linear-gradient(90deg, #102527fa 20%, #102527dc 62%, #10252748); }
+  .story-card[hidden], #debug[hidden] { display: none; }
+  .story-card .mono { color: var(--orange); }
+  .story-card h2 { max-width: 23em; line-height: 1.3; }
+  .story-card p { margin: 0; max-width: 27em; color: var(--paper); }
+  #debug { display: block; margin-top: 10px; color: var(--mint); font-variant-numeric: tabular-nums; }
   .meter { height: 4px; background: #49655e; }
   #progress { background: var(--orange); height: 100%; width: 0; }
   .controls { margin: 16px 0 8px; }
@@ -45,28 +53,46 @@
   <header><span class="brand mono"><i class="mark" aria-hidden="true"></i> TRIJAM #401</span><button id="sound" aria-pressed="true">鼓声 开</button></header>
   <div class="heading"><h1>逆节奏<span class="en mono" lang="en">ANTI-RHYTHM</span></h1><span class="tempo mono" id="tempo"></span></div>
   <section class="instrument" aria-label="赛道">
-    <div class="readout"><span>距离 <b id="distance"></b></span><span>剩余 <b id="timer"></b></span></div>
-    <canvas id="scene" aria-label="角色沿高架桥向右侧的方格旗前进。背景圆环随鼓点收紧。"></canvas>
+    <div class="readout"><b id="levelName"></b><span>距离 <b id="distance"></b></span><span>剩余 <b id="timer"></b></span></div>
+    <div class="stage">
+      <canvas id="scene" aria-label="勇者沿桥面向方格旗跳跃。魔王随鼓点现身，公主在拍间提示。"></canvas>
+      <div class="story-card" id="storyCard" aria-live="polite">
+        <span class="mono" id="storyPage"></span><h2 id="storyTitle"></h2><p id="storyText"></p>
+      </div>
+    </div>
     <div class="meter"><div id="progress"></div></div>
   </section>
   <div class="controls">
-    <div><h2 id="status" role="status">在两声鼓之间迈步。</h2><p id="hint"></p></div>
-    <button id="action">开始挑战 →</button>
+    <div><h2 id="status" role="status">按空格翻页。</h2><p id="hint"></p></div>
+    <button id="action">下一页 →</button>
   </div>
+  <small class="mono">D · 节拍调试</small>
+  <output id="debug" class="mono" hidden></output>
 </main>
 <script>
 'use strict';
 
 // ── CONFIG ── 时间单位统一用秒。dangerWindow 是鼓点前后各自的危险时长。
 const CONFIG = {
-  bpm: 96, dangerWindow: 0.115, goalSteps: 24, slipSteps: 2, timeLimit: 23,
+  levels: [
+    { name: '教学关', bpm: 80, goalSteps: 12, timeLimit: 16, lure: 0.40, guideEvery: 1 },
+    { name: '魔王关', bpm: 110, goalSteps: 24, timeLimit: 20, lure: 1, guideEvery: 4 }
+  ],
+  airTime: 0.28, dangerWindow: 0.115, slipSteps: 2,
   countInBeats: 3, scheduleAhead: 0.12, schedulerMs: 25
 };
-const beat = 60 / CONFIG.bpm;
+let levelIndex = 0;
+let level = CONFIG.levels[levelIndex];
+let beat = 60 / level.bpm;
+const story = [
+  ['埋伏', '勇者踏上吊桥，脚下响起一声鼓。他还没想动，右脚已经抬了起来。'],
+  ['魔王', '“听见了吗？下一声，跳。” 藏在桥底的魔王把咒语编进鼓点，每响一声，就把勇者的意志夺走一点。'],
+  ['公主', '两声鼓之间，公主的声音挤了进来：“他管得住鼓点，管不住中间这半拍。听我的，跳过来。”']
+];
 const el = id => document.getElementById(id);
 const canvas = el('scene');
 const ctx = canvas.getContext('2d');
-const game = { phase: 'ready', steps: 0, start: 0, lastPress: -Infinity, slipped: false, heldTime: 0 };
+const game = { phase: 'story', page: 0, jump: null, steps: 0, start: 0, lastPress: -Infinity, slipped: false, heldTime: 0 };
 let audio, volume, scheduler, nextBeat, muted = false, frame = 0;
 const now = () => audio ? audio.currentTime : performance.now() / 1000;
 const elapsed = () => now() - game.start;
@@ -108,7 +134,7 @@ function queueBeats() {
   // 页面卡顿后直接跳到当前拍，避免把过期鼓点一起播放。
   nextBeat = Math.max(nextBeat, Math.floor((clock - game.start) / beat));
   while (game.start + nextBeat * beat <= clock + CONFIG.scheduleAhead) {
-    if (nextBeat * beat >= CONFIG.timeLimit) break;
+    if (nextBeat * beat >= level.timeLimit) break;
     const time = game.start + nextBeat * beat;
     if (time >= clock - 0.025) kick(Math.max(time, clock), nextBeat % 4 === 0);
     nextBeat++;
@@ -126,27 +152,44 @@ function stopBeats() {
 }
 
 // ── 输入判定 ── 到最近鼓点的距离同时覆盖“抢拍”和“拖拍”的情形。
+// 位置在落地时结算。即使帧率较低，也以计划落地时刻判断通关。
+function settleJump(t) {
+  if (!game.jump || t < game.jump.start + CONFIG.airTime) return;
+  if (game.jump.start + CONFIG.airTime > level.timeLimit) return;
+  game.steps++;
+  game.jump = null;
+  if (game.steps === level.goalSteps) finish(true);
+}
 function step() {
   const t = elapsed();
-  if (t < 0 || t >= CONFIG.timeLimit) return;
   const beatIndex = Math.round(t / beat);
-  const offset = Math.abs(t - beatIndex * beat);
+  const delta = t - beatIndex * beat;
+  const ms = Math.round(delta * 1000);
+  el('debug').textContent = '最近一次输入距拍点 ' + (ms > 0 ? '+' : '') + ms + ' ms（负值提前，正值滞后）';
+  settleJump(t);
+  if (game.phase !== 'playing' || t < 0 || t >= level.timeLimit || game.jump) return;
   // 同一个拍间只结算一次，长按和连点都不能连续刷步数。
   const interval = Math.floor(t / beat);
   if (interval === game.lastInterval) return;
   game.lastInterval = interval;
   game.lastPress = t;
-  game.slipped = offset <= CONFIG.dangerWindow;
-  game.steps = game.slipped ? Math.max(0, game.steps - CONFIG.slipSteps) : game.steps + 1;
-  el('status').textContent = game.slipped ? '踩中鼓点，滑倒了！' : '错开了，前进一步。';
-  if (game.steps >= CONFIG.goalSteps) finish(true);
+  game.slipped = Math.abs(delta) <= CONFIG.dangerWindow;
+  if (game.slipped) {
+    game.steps = Math.max(0, game.steps - CONFIG.slipSteps);
+    el('status').textContent = '魔王：“Intrusive thoughts won.”';
+  } else {
+    game.jump = { start: t };
+    el('status').textContent = '跃过一格！';
+  }
 }
 function act() {
   if (game.phase === 'playing') step();
-  else if (['ready', 'paused', 'won', 'lost'].includes(game.phase)) begin();
+  else if (game.phase === 'story' && game.page < story.length - 1) showStory(++game.page);
+  else if (['story', 'paused', 'clear', 'won', 'lost'].includes(game.phase)) begin();
 }
 el('action').addEventListener('click', act);
 window.addEventListener('keydown', event => {
+  if (event.code === 'KeyD' && !event.repeat) el('debug').hidden = !el('debug').hidden;
   if (event.code !== 'Space' || event.target === el('sound')) return;
   event.preventDefault();
   if (!event.repeat) act();
@@ -188,7 +231,7 @@ function skyline(w, h, base, color, spacing, seed) {
   }
 }
 function runner(x, y, jumping, fallen) {
-  ctx.save(); ctx.translate(x, y - jumping * 8); ctx.scale(0.86, 0.86);
+  ctx.save(); ctx.translate(x, y - jumping * 26); ctx.scale(0.86, 0.86);
   if (fallen) ctx.rotate(-0.65);
   ctx.lineCap = 'round';
   line(-2,-18,-8,-9,ink,6); line(-8,-9,-14,-2,ink,5);
@@ -198,6 +241,34 @@ function runner(x, y, jumping, fallen) {
   line(3,-28,10,-24,ink,4); line(10,-24,15,-28,ink,4);
   circle(3,-39,7,ink); rect(2,-41,8,3,light);
   line(-2,-34,-13,-37,coral,4);
+  ctx.restore();
+}
+// 浮字与判定共用 beat。仅在安全区中央给起跳信号，接近下拍时提醒等待。
+function drawVoices(w, h, t, phase, pulse) {
+  const index = Math.floor(t / beat);
+  const sinceBeat = phase * beat;
+  const untilBeat = beat - sinceBeat;
+  const temptation = sinceBeat <= CONFIG.dangerWindow;
+  const guide = !temptation && untilBeat > CONFIG.dangerWindow && index % level.guideEvery === 0;
+  ctx.save();
+  ctx.globalAlpha = pulse * level.lure * 0.85;
+  ctx.strokeStyle = coral;
+  ctx.lineWidth = 3 + level.lure * 9;
+  ctx.strokeRect(0, 0, w, h);
+  if (t >= 0 && (temptation || guide)) {
+    const early = phase < 0.68;
+    const words = temptation ? ['按啊…', '就按一下…'][index % 2] : early ? '就是现在' : '忍住';
+    const x = temptation ? w * 0.7 : w * 0.30;
+    const y = h * 0.23 - phase * 6;
+    ctx.globalAlpha = temptation ? 0.6 + 0.4 * level.lure : 1;
+    ctx.font = 'bold ' + (temptation ? 15 + 9 * level.lure : 19) + 'px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const width = ctx.measureText(words).width + 22;
+    rect(x - width / 2, y - 15, width, 30, ink);
+    ctx.fillStyle = temptation ? coral : '#d0f7d8';
+    ctx.fillText(words, x, y);
+  }
   ctx.restore();
 }
 function drawScene(t, active) {
@@ -213,7 +284,7 @@ function drawScene(t, active) {
   const sx = w * 0.7, sy = h * 0.36, radius = Math.min(w * 0.12, h * 0.27);
   circle(sx,sy,radius + (active ? phase * 12 : 7) + 2,'#798f7f');
   circle(sx,sy,radius + (active ? phase * 12 : 7),'#a8bfa9');
-  circle(sx,sy,radius + pulse * 3,coral);
+  circle(sx,sy,radius + pulse * (3 + level.lure * 12),coral);
   // 唱片沟槽和远景楼群位于桥面后方。
   for (let i = 1; i <= 5; i++) {
     const y = radius * (0.13 + i * 0.13), half = Math.sqrt(radius * radius - y * y);
@@ -232,8 +303,8 @@ function drawScene(t, active) {
     line(x+24,h-4,x+49,deck+10,'#466360',2);
   }
   const left = 24, right = w - 32;
-  for (let i = 0; i <= CONFIG.goalSteps; i++) {
-    const x = left + (right-left)*i/CONFIG.goalSteps;
+  for (let i = 0; i <= level.goalSteps; i++) {
+    const x = left + (right-left)*i/level.goalSteps;
     rect(x,deck+4,2,i%4===0 ? 8 : 4,'#90a899');
   }
   line(right,deck-2,right,deck-50,ink,3);
@@ -241,36 +312,47 @@ function drawScene(t, active) {
     rect(right+col*5,deck-50+row*5,5,5,(row+col)%2 ? light : ink);
   }
   const age = t - game.lastPress;
-  const jump = age >= 0 && age < 0.22 ? Math.sin(Math.PI * age / 0.22) : 0;
-  runner(left+(right-left)*game.steps/CONFIG.goalSteps,deck-2,jump,game.slipped && jump > 0);
+  const flight = game.jump ? Math.min(1, Math.max(0, age / CONFIG.airTime)) : 0;
+  const position = game.steps + flight;
+  runner(left+(right-left)*position/level.goalSteps,deck-2,4*flight*(1-flight),game.slipped && age < 0.22);
+  if (active) drawVoices(w, h, t, phase, pulse);
 }
 function paint(t, active) {
   drawScene(t, active);
-  el('distance').textContent = game.steps + ' / ' + CONFIG.goalSteps;
-  el('timer').textContent = Math.max(0, CONFIG.timeLimit - Math.max(0,t)).toFixed(1) + ' s';
-  el('progress').style.width = (100 * game.steps / CONFIG.goalSteps) + '%';
+  el('distance').textContent = game.steps + ' / ' + level.goalSteps;
+  el('timer').textContent = Math.max(0, level.timeLimit - Math.max(0,t)).toFixed(1) + ' s';
+  el('progress').style.width = (100 * game.steps / level.goalSteps) + '%';
 }
 
 // ── 关卡流程 ── 准备 → 数拍 → 跑桥 → 胜利或超时。切到后台时冻结比赛。
 function tick() {
   if (game.phase !== 'playing') return;
   const t = elapsed();
-  if (t >= CONFIG.timeLimit) { finish(false); return; }
+  settleJump(t);
+  if (game.phase !== 'playing') return;
+  if (t >= level.timeLimit) { finish(false); return; }
   if (t < 0) el('status').textContent = '听鼓准备 · ' + Math.ceil(-t / beat);
-  else if (game.lastPress === -Infinity) el('status').textContent = '鼓响忍住，拍间迈步。';
+  else if (game.lastPress === -Infinity) el('status').textContent = '鼓响忍住，拍间起跳。';
   paint(t, true);
   frame = requestAnimationFrame(tick);
 }
 async function begin() {
   const resume = game.phase === 'paused';
+  if (game.phase === 'clear') selectLevel(levelIndex + 1);
+  if (game.phase === 'won') selectLevel(0);
+  el('storyCard').hidden = true;
   const t = resume ? game.heldTime : -CONFIG.countInBeats * beat;
   game.phase = 'starting';
   await enableAudio();
-  if (!resume) Object.assign(game, { steps: 0, lastInterval: -1, lastPress: -Infinity, slipped: false });
+  if (!resume) {
+    Object.assign(game, { steps: 0, jump: null, lastInterval: -1, lastPress: -Infinity, slipped: false });
+    el('debug').textContent = '等待跳跃输入…';
+  }
+  el('hint').textContent = '按空格或点按钮跳一格。踩拍退 ' + CONFIG.slipSteps + ' 格，落地后才能再跳。';
   game.phase = 'playing';
   game.start = now() - t;
-  el('action').textContent = '迈步 · 空格';
-  el('status').textContent = '鼓响忍住，拍间迈步。';
+  el('action').textContent = '跳跃 · 空格';
+  el('status').textContent = '鼓响忍住，拍间起跳。';
   startBeats(t);
   if (document.hidden) pause();
   else tick();
@@ -286,20 +368,40 @@ function pause() {
   el('action').textContent = '继续挑战 →';
 }
 function finish(won) {
-  game.heldTime = won ? elapsed() : CONFIG.timeLimit;
-  game.phase = won ? 'won' : 'lost';
+  game.heldTime = won ? game.lastPress + CONFIG.airTime : level.timeLimit;
+  const nextLevel = won && levelIndex < CONFIG.levels.length - 1;
+  game.phase = nextLevel ? 'clear' : won ? 'won' : 'lost';
   stopBeats();
   cancelAnimationFrame(frame);
   paint(game.heldTime, false);
-  el('status').textContent = won ? '抵达终点！' : '时间到，还差 ' + (CONFIG.goalSteps-game.steps) + ' 步。';
-  el('action').textContent = '再来一次 ↻';
+  if (nextLevel) {
+    el('status').textContent = '公主：“很好。前面那座桥，他会敲得更快。”';
+    el('action').textContent = '进入第 2 关 →';
+  } else {
+    el('status').textContent = won ? '鼓声还在。勇者自己选了落脚的地方。' : '时间到，还差 ' + (level.goalSteps-game.steps) + ' 格。';
+    el('action').textContent = won ? '从教学关再玩 ↻' : '重试本关 ↻';
+  }
 }
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
 window.addEventListener('resize', () => {
   if (game.phase !== 'playing') paint(game.heldTime, false);
 });
-el('tempo').textContent = CONFIG.bpm + ' BPM';
-el('hint').textContent = '按空格或点按钮迈步。踩中鼓点退 ' + CONFIG.slipSteps + ' 步，每两声鼓之间只能迈一步。';
+function selectLevel(index) {
+  levelIndex = index;
+  level = CONFIG.levels[index];
+  beat = 60 / level.bpm;
+  el('tempo').textContent = level.bpm + ' BPM';
+  el('levelName').textContent = (index + 1) + ' / ' + CONFIG.levels.length + ' · ' + level.name;
+}
+function showStory(page) {
+  el('storyPage').textContent = '序章 · ' + (page + 1) + ' / ' + story.length;
+  el('storyTitle').textContent = story[page][0];
+  el('storyText').textContent = story[page][1];
+  el('action').textContent = page === story.length - 1 ? '进入教学关 →' : '下一页 →';
+}
+selectLevel(0);
+showStory(0);
+el('debug').textContent = '等待跳跃输入…';
 paint(0, false);
 </script>
 </body>
