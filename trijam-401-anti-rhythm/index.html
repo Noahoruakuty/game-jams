@@ -83,9 +83,30 @@
 // ── CONFIG ── HIT_WINDOW 和 airTime 以秒计，乐谱内的时长以拍计。
 const CONFIG = {
   levels: [
-    { name: 'Tutorial', bpm: 80, goalSteps: 12, timeLimit: 25, dangerCue: 'full', slipSteps: 1, lure: 0.40, guideEvery: 1 },
-    { name: 'Demon King', bpm: 110, goalSteps: 12, timeLimit: 15, dangerCue: 'faint', slipSteps: 2, lure: 1, guideEvery: 4 },
-    { name: 'Finale', bpm: 140, goalSteps: 12, timeLimit: 15, dangerCue: 'deceptive', slipSteps: 2, lure: 1, guideEvery: 4 }
+    {
+      name: 'Tutorial', bpm: 80, goalSteps: 12, timeLimit: 25, dangerCue: 'full', slipSteps: 1, lure: 0.40, guideEvery: 1,
+      scene: {
+        sky: '#a8bfa9', source: 'sun', sourceColor: '#ff8054', princess: true,
+        far:  { type: 'city', color: '#91ab99', speed: 0.12 },
+        near: { type: 'city', color: '#748f82', speed: 0.32 }
+      }
+    },
+    {
+      name: 'Demon King', bpm: 110, goalSteps: 12, timeLimit: 30, dangerCue: 'faint', slipSteps: 2, lure: 1, guideEvery: 4,
+      scene: {
+        sky: '#a78173', source: 'sun', sourceColor: '#873b36', princess: false,
+        far:  { type: 'towers', color: '#73645f', speed: 0.12 },
+        near: { type: 'wall', color: '#414e4b', speed: 0.36 }
+      }
+    },
+    {
+      name: 'Finale', bpm: 140, goalSteps: 12, timeLimit: 40, dangerCue: 'deceptive', slipSteps: 2, lure: 1, guideEvery: 4,
+      scene: {
+        sky: '#70362f', source: 'demon', sourceColor: '#172f31', princess: false,
+        far:  { type: 'pillars', color: '#593c37', speed: 0.1 },
+        near: { type: 'pillars', color: '#3d3030', speed: 0.34 }
+      }
+    }
   ],
   // [音高, 持续拍数, 是否重音]。R 占用时间但不发声；每首播完自动从头循环。
   music: [
@@ -421,13 +442,60 @@ function circle(x, y, radius, color) {
   ctx.beginPath(); ctx.arc(x, y, radius, 0, 2 * Math.PI);
   ctx.fillStyle = color; ctx.fill();
 }
-function skyline(w, h, base, color, spacing, seed) {
-  for (let i = 0; i * spacing < w; i++) {
-    const height = (0.14 + 0.18 * (0.5 + 0.5 * Math.sin(i * 7.3 + seed))) * h;
-    const x = i * spacing;
-    rect(x, base - height, spacing * 0.82, height, color);
-    if (i % 3 === 0) rect(x + 3, base - height - 7, spacing * 0.45, 8, color);
+function triangle(x1, y1, x2, y2, x3, y3, color) {
+  ctx.beginPath();
+  ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(x3, y3);
+  ctx.closePath(); ctx.fillStyle = color; ctx.fill();
+}
+// World-space tile indices keep the same scenery when the hero slips backwards.
+function drawLayer(w, h, deck, layer, near, travel) {
+  const offset = travel * layer.speed, color = layer.color;
+  let spacing;
+  switch (layer.type) {
+    case 'city': spacing = near ? 47 : 34; break;
+    case 'towers': spacing = h * 0.58; break;
+    case 'wall': spacing = h * 0.40; break;
+    case 'pillars': spacing = h * (near ? 1.35 : 0.55); break;
+    default: return;
   }
+  const first = Math.floor(offset / spacing) - 1;
+  const last = Math.ceil((w + offset) / spacing);
+  for (let i = first; i <= last; i++) {
+    const x = i*spacing - offset;
+    if (layer.type === 'city') {
+      const variation = Math.sin(i*7.3 + (near ? 9 : 2));
+      const height = (0.23 + 0.09*variation)*h*(near ? 0.68 : 1);
+      rect(x, deck-height, spacing*0.82, height, color);
+      if (i % 3 === 0) rect(x+3, deck-height-7, spacing*0.45, 8, color);
+    } else if (layer.type === 'towers') {
+      const top = h*(0.33 + 0.05*Math.sin(i*3)), width = spacing*0.32;
+      rect(x, top, width, deck-top, color);
+      rect(x-2, top, width+4, 4, color);
+      triangle(x-4, top, x+width/2, top-h*0.10, x+width+4, top, color);
+      rect(x+width*0.42, top+h*0.05, width*0.12, h*0.065, level.scene.sky);
+      rect(x+width, deck-h*0.20, spacing-width+1, h*0.20, color);
+    } else if (layer.type === 'wall') {
+      const top = deck-h*0.14, merlon = spacing/6;
+      rect(x, top, spacing+1, deck-top, color);
+      for (let n = 0; n < 3; n++) rect(x+2*n*merlon, top-h*0.035, merlon, h*0.04, color);
+      rect(x, top-h*0.047, merlon, deck-top+h*0.047, color);
+      rect(x-2, top-h*0.06, merlon+4, h*0.022, color);
+    } else {
+      const width = h*(near ? 0.11 : 0.052), top = h*(near ? 0.085 : 0.21);
+      rect(x, 0, spacing+1, top-h*0.045, color);
+      rect(x-width*0.27, top-h*0.05, width*1.54, h*0.05, color);
+      rect(x-width*0.12, top, width*1.24, h*0.018, color);
+      rect(x, top, width, deck-top, color);
+      line(x+width*0.22, top+h*0.035, x+width*0.22, deck-h*0.075, level.scene.sky, 1);
+      rect(x-width*0.23, deck-h*0.055, width*1.46, h*0.055, color);
+    }
+  }
+}
+function drawPrincess(x, floor) {
+  triangle(x, floor-28, x-12, floor, x+12, floor, ink);
+  circle(x, floor-31, 4.8, ink);
+  triangle(x-5, floor-39, x+4, floor-37, x, floor-33, ink);
+  triangle(x+1, floor-35, x+5, floor-40, x+5, floor-35, ink);
 }
 function runner(x, y, jumping, fallen, stretchX = 1, stretchY = 1) {
   ctx.save(); ctx.translate(x, y - jumping * 26); ctx.scale(0.86 * stretchX, 0.86 * stretchY);
@@ -443,7 +511,7 @@ function runner(x, y, jumping, fallen, stretchX = 1, stretchY = 1) {
   ctx.restore();
 }
 // 在同一条抛物线上采样两次，脚底作为挤压拉伸的锚点。
-function drawHero(t, left, stride, floor) {
+function drawHero(t, left, stride, floor, flight) {
   const x = left + game.steps * stride;
   if (!game.jump) {
     const sinceLanding = t - game.lastPress - CONFIG.airTime;
@@ -452,7 +520,6 @@ function drawHero(t, left, stride, floor) {
     runner(x, floor, 0, game.slipped && t - impact.at < 0.22, 1 + 0.2*squash, 1 - 0.2*squash);
     return;
   }
-  const flight = Math.max(0, Math.min(1, (t - game.jump.start) / CONFIG.airTime));
   function pose(progress) {
     const launch = Math.max(0, 1 - 4*progress);
     const land = Math.max(0, 4*progress - 3);
@@ -524,12 +591,33 @@ function drawWaves(x, y, radius, t, accent) {
   ctx.restore();
   return eyeFlash;
 }
+function drawDemon(x, y, radius, eyeFlash) {
+  const cloak = level.scene.sourceColor;
+  ctx.save();
+  ctx.translate(x, y); ctx.scale(radius, radius);
+  rect(-0.91, -0.72, 1.82, 1.86, level.scene.far.color);
+  triangle(-0.91,-0.72, 0,-1.38, 0.91,-0.72, level.scene.far.color);
+  for (const side of [-1, 1]) {
+    rect(side*0.88-0.055, -0.90, 0.11, 2.19, level.scene.near.color);
+    triangle(side*0.88-0.09,-0.90, side*0.88,-1.09, side*0.88+0.09,-0.90, coral);
+    triangle(side*0.15,-0.35, side*0.68,-0.95, side*0.48,-0.16, cloak);
+  }
+  triangle(0,-0.28, -0.9,1.24, 0.9,1.24, cloak);
+  circle(0, -0.17, 0.38, cloak);
+  triangle(0.04,0.28, 0.26,1.20, 0.56,1.20, ink);
+  if (eyeFlash > 0) {
+    ctx.globalAlpha = eyeFlash;
+    ctx.shadowColor = coral; ctx.shadowBlur = radius*0.22;
+    for (const side of [-1, 1]) {
+      triangle(side*0.32,-0.24, side*0.08,-0.14, side*0.25,-0.09, light);
+    }
+  }
+  ctx.restore();
+}
 function drawSun(x, y, restRadius, pulse, eyeFlash) {
   const radius = restRadius * (1 + 0.15 * pulse);
   const flash = pulse * (0.5 + 0.5 * level.lure);
-  const color = flash > 0
-    ? 'rgb(255,' + Math.round(128 + 118 * flash) + ',' + Math.round(84 + 132 * flash) + ')'
-    : coral;
+  const color = level.scene.sourceColor;
   // 静止时保留唱片外缘，波纹始终画在外缘以外。
   ctx.beginPath(); ctx.arc(x, y, radius + 6, 0, 2*Math.PI);
   ctx.strokeStyle = '#798f7f'; ctx.lineWidth = 2; ctx.stroke();
@@ -537,10 +625,14 @@ function drawSun(x, y, restRadius, pulse, eyeFlash) {
   ctx.shadowColor = '#fff2a6';
   ctx.shadowBlur = 0.55 * restRadius * flash;
   circle(x, y, radius, color);
+  if (flash > 0) {
+    ctx.globalAlpha = flash * 0.72;
+    circle(x, y, radius, light);
+  }
   ctx.restore();
   for (let i = 1; i <= 5; i++) {
     const dy = radius * (0.13 + i * 0.13), half = Math.sqrt(radius * radius - dy * dy);
-    rect(x-half,y+dy,2*half,1+i*0.55,'#a8bfa9');
+    rect(x-half,y+dy,2*half,1+i*0.55,level.scene.sky);
   }
   if (eyeFlash > 0) {
     ctx.save();
@@ -563,7 +655,8 @@ function drawScene(t, active) {
     canvas.width = Math.round(w*dpr); canvas.height = Math.round(h*dpr);
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  rect(0,0,w,h,'#a8bfa9');
+  const scene = level.scene;
+  rect(0,0,w,h,scene.sky);
   const phase = ((t / beat) % 1 + 1) % 1;
   const accent = nearestAccent(t);
   const pulse = active && t >= 0 ? Math.max(0, 1 - Math.abs(accent.delta) / CONFIG.HIT_WINDOW) : 0;
@@ -581,12 +674,23 @@ function drawScene(t, active) {
     const amplitude = 5*(1 - hitAge/0.15);
     ctx.translate(amplitude*Math.cos(120*hitAge), amplitude*Math.sin(170*hitAge));
   }
-  const sx = w * 0.7, sy = h * 0.36, radius = Math.min(w * 0.12, h * 0.27);
-  const eyes = active && t >= 0 ? drawWaves(sx, sy, radius, t, accent) : 0;
-  drawSun(sx, sy, radius, pulse, eyes);
-  const deck = h * 0.76;
-  skyline(w,h,deck,'#91ab99',34,2);
-  skyline(w,h*0.68,deck,'#748f82',47,9);
+  const left = 24, right = w - 32, deck = h*0.76;
+  const stride = (right-left) / level.goalSteps;
+  const flight = game.jump ? Math.max(0, Math.min(1, (t-game.jump.start)/CONFIG.airTime)) : 0;
+  const travel = (game.steps + flight) * stride;
+  const demon = scene.source === 'demon';
+  const sx = w*0.7, sy = h*(demon ? 0.45 : 0.36);
+  const radius = Math.min(w*0.12, h*(demon ? 0.235 : 0.27));
+  if (!demon) {
+    const eyes = active && t >= 0 ? drawWaves(sx, sy, radius, t, accent) : 0;
+    drawSun(sx, sy, radius, pulse, eyes);
+  }
+  drawLayer(w, h, deck, scene.far, false, travel);
+  drawLayer(w, h, deck, scene.near, true, travel);
+  if (demon) {
+    const eyes = active && t >= 0 ? drawWaves(sx, sy, radius, t, accent) : 0;
+    drawDemon(sx, sy, radius, eyes);
+  }
   for (let x = -20; x < w + 100; x += 115) {
     line(x,deck-12,x,deck-30,ink,2);
     line(x,deck-27,x+115,deck-27,'#536f65',1);
@@ -597,7 +701,6 @@ function drawScene(t, active) {
     line(x,deck+10,x+24,h-4,truss,2);
     line(x+24,h-4,x+49,deck+10,truss,2);
   }
-  const left = 24, right = w - 32;
   for (let i = 0; i <= level.goalSteps; i++) {
     const x = left + (right-left)*i/level.goalSteps;
     rect(x,deck+4,2,i%4===0 ? 8 : 4,'#90a899');
@@ -606,8 +709,8 @@ function drawScene(t, active) {
   for (let row = 0; row < 3; row++) for (let col = 0; col < 4; col++) {
     rect(right+col*5,deck-50+row*5,5,5,(row+col)%2 ? light : ink);
   }
-  const stride = (right-left) / level.goalSteps;
-  drawHero(t, left, stride, deck-2);
+  if (scene.princess) drawPrincess(left+32, deck-3);
+  drawHero(t, left, stride, deck-2, flight);
   if (active && hitAge >= 0 && hitAge < 0.55) {
     ctx.save();
     ctx.globalAlpha = 1 - hitAge/0.55;
