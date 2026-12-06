@@ -94,7 +94,9 @@ const CONFIG = {
     {
       name: 'Tutorial', bpm: 80, goalSteps: 12, timeLimit: 25, dangerCue: 'full', slipSteps: 1, lure: 0.40, guideEvery: 1,
       scene: {
-        sky: '#a8bfa9', source: 'sun', sourceColor: '#ff8054', princess: true,
+        sky: '#a8bfa9', skyGrad: ['#9ab5a0', '#dde2ce'], atmosphere: 'dawn',
+        stoneTrim: '#748f82', stoneCrack: '#466360',
+        source: 'sun', sourceColor: '#ff8054', princess: true,
         far:  { type: 'city', color: '#91ab99', speed: 0.12 },
         near: { type: 'city', color: '#748f82', speed: 0.32 }
       }
@@ -102,7 +104,9 @@ const CONFIG = {
     {
       name: 'Demon King', bpm: 110, goalSteps: 12, timeLimit: 30, dangerCue: 'faint', slipSteps: 2, lure: 1, guideEvery: 4,
       scene: {
-        sky: '#a78173', source: 'sun', sourceColor: '#873b36', princess: false,
+        sky: '#a78173', skyGrad: ['#6d595c', '#c9886e'], atmosphere: 'dusk',
+        stoneTrim: '#8c746a', stoneCrack: '#524440',
+        source: 'sun', sourceColor: '#873b36', princess: false,
         far:  { type: 'towers', color: '#73645f', speed: 0.12 },
         near: { type: 'wall', color: '#414e4b', speed: 0.36 }
       }
@@ -110,7 +114,9 @@ const CONFIG = {
     {
       name: 'Finale', bpm: 125, goalSteps: 12, timeLimit: 40, dangerCue: 'deceptive', slipSteps: 1, lure: 1, guideEvery: 4,
       scene: {
-        sky: '#70362f', source: 'demon', sourceColor: '#172f31', princess: false,
+        sky: '#70362f', skyGrad: ['#2a1414', '#70362f', '#471e1b'], atmosphere: 'throne',
+        stoneTrim: '#6e4440', stoneCrack: '#452b29',
+        source: 'demon', sourceColor: '#172f31', princess: false,
         far:  { type: 'pillars', color: '#593c37', speed: 0.1 },
         near: { type: 'pillars', color: '#3d3030', speed: 0.34 }
       }
@@ -153,6 +159,20 @@ const canvas = el('scene');
 const ctx = canvas.getContext('2d');
 const game = { phase: 'story', page: 0, jump: null, steps: 0, start: 0, lastPress: -Infinity, slipped: false, heldTime: 0 };
 const impact = { at: -Infinity, flash: false };
+const fx = [];
+function spawnBurst(step, y, t, count, colors, speedX = 1, speedY = 1, size = 3, life = 0.42) {
+  for (let i = 0; i < count; i++) {
+    const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.7;
+    const mag = 0.45 + Math.random() * 0.85;
+    fx.push({
+      step, y, born: t, life: life * (0.75 + Math.random() * 0.5),
+      vx: Math.cos(a) * 34 * mag * speedX,
+      vy: (Math.sin(a) * 26 - 24) * mag * speedY,
+      size: size * (0.7 + Math.random() * 0.6),
+      color: colors[i % colors.length]
+    });
+  }
+}
 let stoneHeights = [];
 function makeTerrain() {
   stoneHeights = Array.from({ length: level.goalSteps + 1 }, () => Math.floor(Math.random()*17) - 8);
@@ -390,9 +410,16 @@ function stopBeats() {
 function settleJump(t) {
   if (!game.jump || t < game.jump.start + CONFIG.airTime) return;
   if (game.jump.start + CONFIG.airTime > level.timeLimit) return;
+  const pulled = game.jump.pulled;
   game.steps = game.jump.to;
   game.jump = null;
-  if (game.steps === level.goalSteps) finish(true);
+  spawnBurst(game.steps, stoneHeights[game.steps] - 2, t, pulled ? 7 : 5,
+    pulled ? [coral, light] : [level.scene.stoneTrim, light], 1.0, 0.7, 2.8, 0.34);
+  if (game.steps === level.goalSteps) {
+    spawnBurst(game.steps + 0.15, stoneHeights[game.steps] - 42, t, 18,
+      [coral, light, '#9fc4ae'], 1.8, 1.9, 3.6, 0.9);
+    finish(true);
+  }
 }
 function step() {
   const t = elapsed();
@@ -415,10 +442,12 @@ function step() {
   game.slipped = hit;
   if (game.slipped) {
     Object.assign(impact, { at: t, flash: true });
+    spawnBurst(pose.step, pose.y - 12, t, 9, [coral, light, coral], 1.4, 1.2, 3.2, 0.42);
     // 本拍输入已用掉，从下一次确实允许起跳的时刻开始计数。
     grantHints(Math.max(t + CONFIG.airTime, (interval + 1) * beat));
     el('status').textContent = demonTaunts[Math.floor(Math.random() * demonTaunts.length)];
   } else {
+    spawnBurst(pose.step, pose.y - 2, t, 5, [light, level.scene.stoneTrim], 0.9, 0.65, 2.5, 0.30);
     el('status').textContent = 'Clear jump!';
   }
 }
@@ -473,7 +502,7 @@ function triangle(x1, y1, x2, y2, x3, y3, color) {
   ctx.closePath(); ctx.fillStyle = color; ctx.fill();
 }
 // World-space tile indices keep the same scenery when the hero slips backwards.
-function drawLayer(w, h, deck, layer, near, travel) {
+function drawLayer(w, h, deck, layer, near, travel, t, pulse = 0) {
   const offset = travel * layer.speed, color = layer.color;
   let spacing;
   switch (layer.type) {
@@ -487,17 +516,62 @@ function drawLayer(w, h, deck, layer, near, travel) {
   const last = Math.ceil((w + offset) / spacing);
   for (let i = first; i <= last; i++) {
     const x = i*spacing - offset;
+    const idx = ((i % 12) + 12) % 12;
     if (layer.type === 'city') {
       const variation = Math.sin(i*7.3 + (near ? 9 : 2));
       const height = (0.23 + 0.09*variation)*h*(near ? 0.68 : 1);
-      rect(x, deck-height, spacing*0.82, height, color);
-      if (i % 3 === 0) rect(x+3, deck-height-7, spacing*0.45, 8, color);
+      const bw = spacing*0.82;
+      const roof = deck - height;
+      rect(x, roof, bw, height, color);
+      if (idx % 3 === 0) rect(x+3, roof-7, spacing*0.45, 8, color);
+      // 屋顶剪影细节：尖顶天线塔 / 水塔 / 斜顶
+      if (!near && idx % 5 === 1) {
+        triangle(x + bw*0.2, roof, x + bw*0.5, roof - 14, x + bw*0.8, roof, color);
+        line(x + bw*0.5, roof - 14, x + bw*0.5, roof - 23, color, 1.4);
+      } else if (near && idx % 4 === 2) {
+        // 屋顶小水塔
+        line(x + bw*0.26, roof, x + bw*0.30, roof - 6, color, 1.5);
+        line(x + bw*0.54, roof, x + bw*0.50, roof - 6, color, 1.5);
+        rect(x + bw*0.22, roof - 13, bw*0.36, 8, color);
+        triangle(x + bw*0.18, roof - 13, x + bw*0.40, roof - 18, x + bw*0.62, roof - 13, color);
+      }
+      if (near && height > 28) {
+        ctx.save();
+        ctx.globalAlpha = 0.34;
+        for (let k = 0; k < 3; k++) {
+          if (Math.sin(i*13.1 + k*4.7) > 0.15) {
+            rect(x + 5 + k*10, roof + 7 + (k % 2)*9, 4, 5, light);
+          }
+        }
+        ctx.restore();
+      }
     } else if (layer.type === 'towers') {
       const top = h*(0.33 + 0.05*Math.sin(i*3)), width = spacing*0.32;
+      const apexX = x + width/2, apexY = top - h*0.10;
       rect(x, top, width, deck-top, color);
       rect(x-2, top, width+4, 4, color);
-      triangle(x-4, top, x+width/2, top-h*0.10, x+width+4, top, color);
-      rect(x+width*0.42, top+h*0.05, width*0.12, h*0.065, level.scene.sky);
+      triangle(x-4, top, apexX, apexY, x+width+4, top, color);
+      // 城塔尖顶猎猎小旗
+      const flutter = Math.sin(t*6 + i*1.7)*3;
+      line(apexX, apexY, apexX, apexY - 12, color, 1.5);
+      triangle(apexX, apexY - 12, apexX, apexY - 5, apexX + 12, apexY - 8.5 + flutter, coral);
+      // 塔楼间悬垂铁链剪影
+      const nextTop = h*(0.33 + 0.05*Math.sin((i+1)*3));
+      ctx.save();
+      ctx.strokeStyle = color; ctx.lineWidth = 1.3; ctx.globalAlpha = 0.72;
+      ctx.beginPath();
+      ctx.moveTo(x + width, top + h*0.09);
+      ctx.quadraticCurveTo(x + width + (spacing - width)*0.5, Math.max(top, nextTop) + h*0.19, x + spacing, nextTop + h*0.09);
+      ctx.stroke();
+      ctx.restore();
+      // 窗洞微弱暖光
+      ctx.save();
+      ctx.globalAlpha = 0.72;
+      rect(x+width*0.42, top+h*0.05, width*0.12, h*0.065, coral);
+      circle(x+width*0.48, top+h*0.05, width*0.06, coral);
+      ctx.globalAlpha = 0.55;
+      rect(x+width*0.44, top+h*0.07, width*0.08, h*0.03, light);
+      ctx.restore();
       rect(x+width, deck-h*0.20, spacing-width+1, h*0.20, color);
     } else if (layer.type === 'wall') {
       const top = deck-h*0.14, merlon = spacing/6;
@@ -505,9 +579,57 @@ function drawLayer(w, h, deck, layer, near, travel) {
       for (let n = 0; n < 3; n++) rect(x+2*n*merlon, top-h*0.035, merlon, h*0.04, color);
       rect(x, top-h*0.047, merlon, deck-top+h*0.047, color);
       rect(x-2, top-h*0.06, merlon+4, h*0.022, color);
+      // 城墙垛口火盆（隔段出现）
+      if (idx % 2 === 0) {
+        const bx = x + merlon*0.5, by = top - h*0.06;
+        const fl = 1 + 0.2*Math.sin(t*12 + i*2.1) + 0.25*pulse;
+        ctx.save();
+        ctx.globalAlpha = 0.22;
+        circle(bx, by - 5, 11*fl, coral);
+        ctx.globalAlpha = 0.9;
+        triangle(bx - 4, by, bx + Math.sin(t*9 + i)*1.5, by - 9*fl, bx + 4, by, coral);
+        triangle(bx - 2, by, bx, by - 5*fl, bx + 2, by, light);
+        ctx.restore();
+      }
+      // 城墙箭孔与竖向接缝
+      ctx.save();
+      ctx.globalAlpha = 0.45;
+      rect(x + spacing*0.52, top + h*0.03, 2, h*0.055, ink);
+      line(x + spacing*0.84, top + 2, x + spacing*0.84, deck, ink, 1);
+      ctx.restore();
     } else {
       const width = h*(near ? 0.11 : 0.052), top = h*(near ? 0.085 : 0.21);
       rect(x, 0, spacing+1, top-h*0.045, color);
+      // 柱间哥特穹顶拱肩
+      const span = spacing - width;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(x + width, top - h*0.045);
+      ctx.lineTo(x + spacing, top - h*0.045);
+      ctx.lineTo(x + spacing, top + span*0.24);
+      ctx.quadraticCurveTo(x + width + span*0.5, top - h*0.03, x + width, top + span*0.24);
+      ctx.closePath();
+      ctx.fill();
+      // 远景大殿垂坠燕尾挂毯
+      if (!near && idx % 2 === 0) {
+        const bx = x + width + span*0.5;
+        const bw = span*0.26, bh = h*0.30;
+        const by = top + h*0.02;
+        const sway = Math.sin(t*2.4 + i*1.3)*2.5 + pulse*2;
+        ctx.save();
+        ctx.fillStyle = '#4a2321';
+        ctx.beginPath();
+        ctx.moveTo(bx - bw*0.5, by);
+        ctx.lineTo(bx + bw*0.5, by);
+        ctx.lineTo(bx + bw*0.5 + sway, by + bh);
+        ctx.lineTo(bx + sway, by + bh - 10);
+        ctx.lineTo(bx - bw*0.5 + sway, by + bh);
+        ctx.closePath();
+        ctx.fill();
+        ctx.globalAlpha = 0.45;
+        line(bx, by + 3, bx + sway*0.85, by + bh - 14, coral, 1.3);
+        ctx.restore();
+      }
       rect(x-width*0.27, top-h*0.05, width*1.54, h*0.05, color);
       rect(x-width*0.12, top, width*1.24, h*0.018, color);
       rect(x, top, width, deck-top, color);
@@ -516,41 +638,60 @@ function drawLayer(w, h, deck, layer, near, travel) {
     }
   }
 }
-function drawPrincess(x, floor) {
-  triangle(x, floor-28, x-12, floor, x+12, floor, ink);
-  circle(x, floor-31, 4.8, ink);
-  triangle(x-5, floor-39, x+4, floor-37, x, floor-33, ink);
-  triangle(x+1, floor-35, x+5, floor-40, x+5, floor-35, ink);
+function drawPrincess(x, floor, t, helping) {
+  const bob = Math.sin(t * 2.8) * 1.1;
+  if (helping) {
+    ctx.save();
+    const ring = ((t * 1.6) % 1 + 1) % 1;
+    ctx.globalAlpha = (1 - ring) * 0.55;
+    ctx.strokeStyle = '#d0f7d8'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.arc(x, floor - 24, 10 + ring * 18, 0, 2 * Math.PI); ctx.stroke();
+    ctx.restore();
+  }
+  triangle(x, floor-28+bob, x-12, floor, x+12, floor, ink);
+  // 随风微摆的浅色披肩/丝带
+  const wave = Math.sin(t*4.2)*3;
+  line(x-2, floor-24+bob, x-11, floor-17+bob+wave*0.4, light, 2.2);
+  circle(x, floor-31+bob, 4.8, ink);
+  triangle(x-5, floor-39+bob, x+4, floor-37+bob, x, floor-33+bob, ink);
+  triangle(x+1, floor-35+bob, x+5, floor-40+bob, x+5, floor-35+bob, ink);
 }
-function runner(x, y, fallen, stretchX = 1, stretchY = 1) {
+function runner(x, y, fallen, stretchX = 1, stretchY = 1, t = 0, vy = 0) {
   ctx.save(); ctx.translate(x, y); ctx.scale(0.86 * stretchX, 0.86 * stretchY);
   if (fallen) ctx.rotate(-0.65);
   ctx.lineCap = 'round';
+  // 动态两段式飘动围巾
+  const w1 = Math.sin(t * 9.5) * 2.2;
+  const w2 = Math.sin(t * 9.5 - 1.3) * 3.8;
+  const drag = Math.max(-7, Math.min(7, vy * 0.25));
+  line(-2, -34, -10, -35 + w1 - drag*0.5, coral, 4);
+  line(-10, -35 + w1 - drag*0.5, -19, -37 + w2 - drag, coral, 3.2);
   line(-2,-18,-8,-9,ink,6); line(-8,-9,-14,-2,ink,5);
   line(0,-18,8,-12,ink,6); line(8,-12,5,-2,ink,5);
   line(-1,-21,2,-32,ink,11);
   line(0,-29,-9,-24,ink,4); line(-9,-24,-13,-27,ink,4);
   line(3,-28,10,-24,ink,4); line(10,-24,15,-28,ink,4);
   circle(3,-39,7,ink); rect(2,-41,8,3,light);
-  line(-2,-34,-13,-37,coral,4);
   ctx.restore();
 }
 // 在同一条抛物线上采样两次，脚底作为挤压拉伸的锚点。
-function drawHero(t, left, stride, deck, flight) {
+function drawHero(t, left, stride, deck, flight, sx, sy) {
   const x = left + game.steps * stride;
   if (!game.jump) {
     const sinceLanding = t - game.lastPress - CONFIG.airTime;
     const squash = !game.slipped && sinceLanding >= 0 && game.phase === 'playing'
       ? Math.max(0, 1 - sinceLanding / 0.10) : 0;
-    runner(x, deck + stoneHeights[game.steps], game.slipped && t - impact.at < 0.22, 1 + 0.2*squash, 1 - 0.2*squash);
+    runner(x, deck + stoneHeights[game.steps], game.slipped && t - impact.at < 0.22,
+      1 + 0.2*squash, 1 - 0.2*squash, t, 0);
     return;
   }
   function pose(progress) {
     const launch = Math.max(0, 1 - 4*progress);
     const land = Math.max(0, 4*progress - 3);
     const position = jumpPose(game.jump, progress);
+    const vy = (progress - 0.5) * 40;
     runner(left + position.step*stride, deck + position.y, game.jump.pulled && progress < 0.85,
-      1 - 0.15*launch + 0.2*land, 1 + 0.2*launch - 0.2*land);
+      1 - 0.15*launch + 0.2*land, 1 + 0.2*launch - 0.2*land, t, vy);
   }
   ctx.save();
   for (let i = 2; i >= 1; i--) {
@@ -567,6 +708,18 @@ function drawHero(t, left, stride, deck, flight) {
     line(px, py, px-8, py-5, coral, 2);
     line(px-8, py-5, px-15, py-3, coral, 2);
     line(px-15, py-3, px-26, py-13, coral, 2);
+    // 来自太阳/魔王方向的诅咒牵引射线
+    if (flight < 0.65) {
+      ctx.globalAlpha = (1 - flight / 0.65) * 0.55;
+      ctx.strokeStyle = coral; ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      const mx = (sx + px) * 0.5 + Math.sin(t * 70) * 7;
+      const my = (sy + py) * 0.5 + Math.cos(t * 55) * 7;
+      ctx.lineTo(mx, my);
+      ctx.lineTo(px, py);
+      ctx.stroke();
+    }
     ctx.restore();
   }
   pose(flight);
@@ -626,7 +779,7 @@ function drawWaves(x, y, radius, t, accent) {
   ctx.restore();
   return eyeFlash;
 }
-function drawDemon(x, y, radius, eyeFlash) {
+function drawDemon(x, y, radius, eyeFlash, t, pulse) {
   const cloak = level.scene.sourceColor;
   ctx.save();
   ctx.translate(x, y); ctx.scale(radius, radius);
@@ -634,7 +787,11 @@ function drawDemon(x, y, radius, eyeFlash) {
   triangle(-0.91,-0.72, 0,-1.38, 0.91,-0.72, level.scene.far.color);
   for (const side of [-1, 1]) {
     rect(side*0.88-0.055, -0.90, 0.11, 2.19, level.scene.near.color);
-    triangle(side*0.88-0.09,-0.90, side*0.88,-1.09, side*0.88+0.09,-0.90, coral);
+    const flicker = 1 + 0.18*Math.sin(t*14 + side*2) + 0.35*pulse;
+    const sway = 0.025*Math.sin(t*11 + side*3);
+    const tipY = -0.90 - 0.19*flicker;
+    triangle(side*0.88-0.09,-0.90, side*0.88+sway,tipY, side*0.88+0.09,-0.90, coral);
+    triangle(side*0.88-0.045,-0.90, side*0.88+sway*0.6,-0.90-0.10*flicker, side*0.88+0.045,-0.90, light);
     triangle(side*0.15,-0.35, side*0.68,-0.95, side*0.48,-0.16, cloak);
   }
   triangle(0,-0.28, -0.9,1.24, 0.9,1.24, cloak);
@@ -649,10 +806,16 @@ function drawDemon(x, y, radius, eyeFlash) {
   }
   ctx.restore();
 }
-function drawSun(x, y, restRadius, pulse, eyeFlash) {
+function drawSun(x, y, restRadius, pulse, eyeFlash, skyFill) {
   const radius = restRadius * (1 + 0.15 * pulse);
   const flash = pulse * (0.5 + 0.5 * level.lure);
   const color = level.scene.sourceColor;
+  if (level.scene.atmosphere === 'dusk') {
+    const halo = ctx.createRadialGradient(x, y, radius*0.7, x, y, radius*2.1);
+    halo.addColorStop(0, 'rgba(255,160,110,0.28)');
+    halo.addColorStop(1, 'rgba(255,160,110,0)');
+    circle(x, y, radius*2.1, halo);
+  }
   // 静止时保留唱片外缘，波纹始终画在外缘以外。
   ctx.beginPath(); ctx.arc(x, y, radius + 6, 0, 2*Math.PI);
   ctx.strokeStyle = '#798f7f'; ctx.lineWidth = 2; ctx.stroke();
@@ -667,7 +830,7 @@ function drawSun(x, y, restRadius, pulse, eyeFlash) {
   ctx.restore();
   for (let i = 1; i <= 5; i++) {
     const dy = radius * (0.13 + i * 0.13), half = Math.sqrt(radius * radius - dy * dy);
-    rect(x-half,y+dy,2*half,1+i*0.55,level.scene.sky);
+    rect(x-half, y+dy, 2*half, 1+i*0.55, skyFill);
   }
   if (eyeFlash > 0) {
     ctx.save();
@@ -683,9 +846,163 @@ function drawSun(x, y, restRadius, pulse, eyeFlash) {
     ctx.restore();
   }
 }
+// 三关专属的零状态微动态与空气层，暂停时随 t 自然定格。
+function drawAtmosphere(w, h, deck, t, kind, slot, sx, sy, radius, pulse, travel) {
+  ctx.save();
+  if (kind === 'dawn' && slot === 'back') {
+    // 太阳背后极淡的旋转晨光放射线
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(t * 0.045);
+    ctx.fillStyle = 'rgba(245,237,207,0.08)';
+    for (let i = 0; i < 6; i++) {
+      ctx.rotate(Math.PI / 3);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(-radius * 0.28, -h * 1.2);
+      ctx.lineTo(radius * 0.28, -h * 1.2);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+    // 极远山脊剪影（极慢视差）
+    const ridgeOffset = travel * 0.04;
+    const seg = w * 0.26;
+    const first = Math.floor(ridgeOffset / seg) - 1;
+    const last = Math.ceil((w + ridgeOffset) / seg) + 1;
+    ctx.fillStyle = 'rgba(130,158,142,0.42)';
+    ctx.beginPath();
+    ctx.moveTo(-20, deck);
+    for (let i = first; i <= last; i++) {
+      const rx = i * seg - ridgeOffset;
+      const ry = deck - h * (0.28 + 0.09 * Math.sin(i * 2.1 + 1) + 0.04 * Math.cos(i * 4.3));
+      ctx.lineTo(rx, ry);
+    }
+    ctx.lineTo(w + 20, deck);
+    ctx.closePath();
+    ctx.fill();
+  } else if (kind === 'dawn' && slot === 'mid') {
+    const mist = ctx.createLinearGradient(0, deck - h*0.30, 0, deck);
+    mist.addColorStop(0, 'rgba(245,237,207,0)');
+    mist.addColorStop(1, 'rgba(245,237,207,0.22)');
+    rect(0, deck - h*0.30, w, h*0.30, mist);
+  } else if (kind === 'dawn' && slot === 'fore') {
+    // 慢云
+    ctx.globalAlpha = 0.24;
+    for (let i = 0; i < 3; i++) {
+      const cw = 48 + i*16;
+      const cx = ((((i*0.34 + 0.12) - t*(0.008 + i*0.002)) % 1 + 1) % 1) * (w + cw) - cw;
+      const cy = h*(0.13 + (i % 2)*0.09);
+      rect(cx, cy, cw, 6, light);
+      rect(cx + cw*0.18, cy - 4, cw*0.56, 4, light);
+    }
+    // 远空飞鸟
+    ctx.globalAlpha = 0.45;
+    for (let i = 0; i < 2; i++) {
+      const bx = (((i*0.47 + 0.2 + t*(0.022 + i*0.005)) % 1 + 1) % 1) * (w + 30) - 15;
+      const by = h*(0.20 + i*0.07) + Math.sin(t*2.1 + i*2)*4;
+      const flap = Math.sin(t*7 + i*2.3)*3.2;
+      line(bx - 5, by - flap, bx, by, ink, 1.4);
+      line(bx, by, bx + 5, by - flap, ink, 1.4);
+    }
+  } else if (kind === 'dusk' && slot === 'back') {
+    // 暮色长条云带
+    for (let i = 0; i < 4; i++) {
+      const cw = 90 + (i % 2)*55;
+      const cx = ((((i*0.27 + 0.08) - t*(0.012 + i*0.003)) % 1 + 1) % 1) * (w + cw) - cw;
+      const cy = h*(0.14 + i*0.085);
+      ctx.globalAlpha = 0.22;
+      rect(cx, cy, cw, 7, '#584448');
+      ctx.globalAlpha = 0.26;
+      rect(cx + 8, cy + 5, cw - 16, 2, '#e29a7c');
+    }
+  } else if (kind === 'dusk' && slot === 'fore') {
+    // 斜向风痕
+    for (let i = 0; i < 7; i++) {
+      const p = (((i*0.143 + t*(0.38 + (i % 3)*0.11)) % 1 + 1) % 1);
+      const wx = w + 50 - p*(w + 100);
+      const wy = h*(0.14 + ((i*0.29) % 0.56)) + p*14;
+      const len = 24 + (i % 3)*14;
+      ctx.globalAlpha = 0.16 * Math.sin(p * Math.PI);
+      line(wx, wy, wx + len, wy - 4, light, 1.2);
+    }
+    // 掠过黄昏天空的黑色渡鸦剪影
+    ctx.globalAlpha = 0.55;
+    for (let i = 0; i < 2; i++) {
+      const rx = w + 30 - (((i*0.53 + t*(0.045 + i*0.012)) % 1 + 1) % 1) * (w + 60);
+      const ry = h*(0.17 + i*0.11) + Math.sin(t*2.8 + i*3)*5;
+      const wing = Math.sin(t*5.5 + i*1.9)*4.5;
+      line(rx - 8, ry - wing, rx, ry, ink, 2);
+      line(rx, ry, rx + 8, ry - wing*0.8, ink, 2);
+    }
+  } else if (kind === 'throne' && slot === 'back') {
+    // 封闭大殿斜向暗红光束
+    ctx.fillStyle = 'rgba(255,128,84,0.065)';
+    for (let i = 0; i < 3; i++) {
+      const bx = w*(0.14 + i*0.32);
+      ctx.beginPath();
+      ctx.moveTo(bx, 0);
+      ctx.lineTo(bx + w*0.08, 0);
+      ctx.lineTo(bx - w*0.04, deck);
+      ctx.lineTo(bx - w*0.12, deck);
+      ctx.closePath();
+      ctx.fill();
+    }
+    // 魔王王座后方的巨大哥特玫瑰花窗/诅咒法阵
+    ctx.save();
+    ctx.translate(sx, sy - radius*0.06);
+    ctx.rotate(t * 0.16);
+    const r = radius * 1.72;
+    ctx.strokeStyle = coral;
+    ctx.globalAlpha = 0.12 + 0.14 * pulse;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(0, 0, r, 0, 2*Math.PI); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, r*0.76, 0, 2*Math.PI); ctx.stroke();
+    for (let i = 0; i < 12; i++) {
+      const a = (i * Math.PI) / 6;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a)*r*0.35, Math.sin(a)*r*0.35);
+      ctx.lineTo(Math.cos(a)*r, Math.sin(a)*r);
+      ctx.stroke();
+    }
+    ctx.restore();
+  } else if (kind === 'throne' && slot === 'fore') {
+    // 下方深渊暗红热浪微光
+    const heat = ctx.createLinearGradient(0, deck - h*0.26, 0, deck + 12);
+    heat.addColorStop(0, 'rgba(255,84,54,0)');
+    heat.addColorStop(1, 'rgba(255,84,54,0.16)');
+    rect(0, deck - h*0.26, w, h*0.26 + 12, heat);
+    // 从下方尖刺坑升起的火星
+    for (let i = 0; i < 14; i++) {
+      const p = (((t*(0.22 + (i % 4)*0.06) + i*0.17) % 1 + 1) % 1);
+      const ex = ((i*73.1 + 19) % w) + Math.sin(t*3 + i)*10;
+      const ey = deck + 10 - p*(deck*0.9);
+      ctx.globalAlpha = (1 - p) * 0.72;
+      rect(ex, ey, 2.5, 2.5, i % 3 ? coral : light);
+    }
+  }
+  ctx.restore();
+}
+function drawFx(t, left, stride, deck) {
+  ctx.save();
+  for (let i = fx.length - 1; i >= 0; i--) {
+    const p = fx[i], age = t - p.born;
+    if (age < 0 || age >= p.life) {
+      if (age >= p.life) fx.splice(i, 1);
+      continue;
+    }
+    const k = age / p.life;
+    const px = left + p.step * stride + p.vx * age;
+    const py = deck + p.y + p.vy * age + 95 * age * age;
+    ctx.globalAlpha = (1 - k) * 0.9;
+    rect(px - p.size*0.5, py - p.size*0.5, p.size, p.size, p.color);
+  }
+  ctx.restore();
+}
 function drawPlatforms(w, h, left, stride, deck, danger) {
   const half = stride*0.29, gap = stride-2*half;
-  const spikeColor = danger && level.dangerCue !== 'faint' ? coral : '#748f82';
+  const trim = level.scene.stoneTrim, crack = level.scene.stoneCrack;
+  const spikeColor = danger && level.dangerCue !== 'faint' ? coral : trim;
   rect(0, deck+9, w, h-deck-9, '#102527');
   for (let i = 0; i < stoneHeights.length; i++) {
     const x = left+i*stride, top = deck+stoneHeights[i];
@@ -693,8 +1010,14 @@ function drawPlatforms(w, h, left, stride, deck, danger) {
     const end = i === level.goalSteps ? w : x+half;
     rect(edge, top, end-edge, h-top, ink);
     rect(edge, top, end-edge, 4, light);
-    rect(edge+2, top+5, end-edge-4, 4, '#748f82');
-    line(edge+3, top+12, edge+(end-edge)*0.30, top+17, '#466360', 2);
+    if (!game.jump && i === game.steps) {
+      ctx.save();
+      ctx.globalAlpha = 0.35;
+      rect(edge, top - 2, end - edge, 2, light);
+      ctx.restore();
+    }
+    rect(edge+2, top+5, end-edge-4, 4, trim);
+    line(edge+3, top+12, edge+(end-edge)*0.30, top+17, crack, 2);
     if (i === level.goalSteps) break;
     const count = Math.max(2, Math.round(gap/9)), tooth = gap/count;
     for (let n = 0; n < count; n++) {
@@ -711,7 +1034,10 @@ function drawScene(t, active) {
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const scene = level.scene;
-  rect(0,0,w,h,scene.sky);
+  const deck = h*0.76;
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, deck);
+  scene.skyGrad.forEach((c, idx) => skyGrad.addColorStop(idx / (scene.skyGrad.length - 1), c));
+  rect(0, 0, w, h, skyGrad);
   const phase = ((t / beat) % 1 + 1) % 1;
   const accent = nearestAccent(t);
   const pulse = active && t >= 0 ? Math.max(0, 1 - Math.abs(accent.delta) / CONFIG.HIT_WINDOW) : 0;
@@ -729,7 +1055,7 @@ function drawScene(t, active) {
     const amplitude = 5*(1 - hitAge/0.15);
     ctx.translate(amplitude*Math.cos(120*hitAge), amplitude*Math.sin(170*hitAge));
   }
-  const left = 42, right = w - 32, deck = h*0.76;
+  const left = 42, right = w - 32;
   const stride = (right-left) / level.goalSteps;
   const flight = game.jump ? Math.max(0, Math.min(1, (t-game.jump.start)/CONFIG.airTime)) : 0;
   const position = heroPose(t);
@@ -737,24 +1063,32 @@ function drawScene(t, active) {
   const demon = scene.source === 'demon';
   const sx = w*0.7, sy = h*(demon ? 0.45 : 0.36);
   const radius = Math.min(w*0.12, h*(demon ? 0.235 : 0.27));
+  drawAtmosphere(w, h, deck, t, scene.atmosphere, 'back', sx, sy, radius, pulse, travel);
   if (!demon) {
     const eyes = active && t >= 0 ? drawWaves(sx, sy, radius, t, accent) : 0;
-    drawSun(sx, sy, radius, pulse, eyes);
+    drawSun(sx, sy, radius, pulse, eyes, skyGrad);
   }
-  drawLayer(w, h, deck, scene.far, false, travel);
-  drawLayer(w, h, deck, scene.near, true, travel);
+  drawLayer(w, h, deck, scene.far, false, travel, t, pulse);
+  drawAtmosphere(w, h, deck, t, scene.atmosphere, 'mid', sx, sy, radius, pulse, travel);
+  drawLayer(w, h, deck, scene.near, true, travel, t, pulse);
   if (demon) {
     const eyes = active && t >= 0 ? drawWaves(sx, sy, radius, t, accent) : 0;
-    drawDemon(sx, sy, radius, eyes);
+    drawDemon(sx, sy, radius, eyes, t, pulse);
   }
+  drawAtmosphere(w, h, deck, t, scene.atmosphere, 'fore', sx, sy, radius, pulse, travel);
   drawPlatforms(w, h, left, stride, deck, danger);
   const finishY = deck + stoneHeights[level.goalSteps], flagX = right + 6;
   line(flagX,finishY,flagX,finishY-48,ink,3);
+  circle(flagX, finishY-49, 2.6, coral);
   for (let row = 0; row < 3; row++) for (let col = 0; col < 4; col++) {
-    rect(flagX+col*5,finishY-48+row*5,5,5,(row+col)%2 ? light : ink);
+    const wave = Math.sin(t*7 + col*0.95) * (col * 0.55);
+    rect(flagX+col*5, finishY-48+row*5+wave, 5, 5, (row+col)%2 ? light : ink);
   }
-  if (scene.princess) drawPrincess(left-28, deck+stoneHeights[0]);
-  drawHero(t, left, stride, deck, flight);
+  const princessHelping = active && t >= 0 && !inHitWindow(accent.delta) &&
+    ((phase >= 0.68 && Math.floor(t / beat) % level.guideEvery === 0) || manualHints || autoHintsActive(t));
+  if (scene.princess) drawPrincess(left-28, deck+stoneHeights[0], t, princessHelping);
+  drawHero(t, left, stride, deck, flight, sx, sy);
+  drawFx(t, left, stride, deck);
   if (active && hitAge >= 0 && hitAge < 0.55) {
     ctx.save();
     ctx.globalAlpha = 1 - hitAge/0.55;
@@ -765,6 +1099,12 @@ function drawScene(t, active) {
     ctx.restore();
   }
   ctx.restore();
+  // 三关递进的轻微版画暗角
+  const vigAlpha = scene.atmosphere === 'throne' ? 0.30 : scene.atmosphere === 'dusk' ? 0.16 : 0.06;
+  const vig = ctx.createRadialGradient(w*0.5, h*0.46, Math.min(w, h)*0.32, w*0.5, h*0.5, Math.max(w, h)*0.78);
+  vig.addColorStop(0, 'rgba(16,37,39,0)');
+  vig.addColorStop(1, 'rgba(16,37,39,' + vigAlpha + ')');
+  rect(0, 0, w, h, vig);
   if (active) drawVoices(w, h, t, phase, pulse, accent);
   if (active && impact.flash) {
     rect(0, 0, w, h, 'rgba(250,120,78,0.25)');
@@ -806,6 +1146,7 @@ async function begin(fromURL = false) {
     prepareDangerCues();
     impact.at = -Infinity;
     impact.flash = false;
+    fx.length = 0;
     assistUntil = 0;
     if (levelIndex === 0) grantHints(0);
     el('debug').textContent = 'Waiting for a jump…';
