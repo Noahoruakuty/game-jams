@@ -37,6 +37,8 @@
   .story-card h2 { max-width: 23em; line-height: 1.3; }
   .story-card p { margin: 0; max-width: 27em; color: var(--paper); }
   #debug { display: block; margin-top: 10px; color: var(--mint); font-variant-numeric: tabular-nums; }
+  #levelSelect { margin: 8px 0; }
+  #levelSelect button { margin-right: 4px; }
   .shortcuts { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
   #hintToggle { padding: 5px 10px; font-size: 12px; color: var(--mint); }
   .meter { height: 4px; background: #49655e; }
@@ -58,16 +60,21 @@
 <main>
   <header><span class="brand mono"><i class="mark" aria-hidden="true"></i> TRIJAM #401</span><button id="sound" aria-pressed="true">Sound on</button></header>
   <div class="heading"><h1>ANTI-RHYTHM</h1><span class="tempo mono" id="tempo"></span></div>
-  <section class="instrument" aria-label="Bridge course">
+  <section class="instrument" aria-label="Stone platform course">
     <div class="readout"><b id="levelName"></b><span>Distance <b id="distance"></b></span><span>Time <b id="timer"></b></span></div>
     <div class="stage" id="stage">
-      <canvas id="scene" aria-label="Jump across the bridge to the flag. The Demon King calls on strong beats. The Princess offers hints in the gaps."></canvas>
+      <canvas id="scene" aria-label="Jump between stone platforms above the spikes to reach the flag. The Demon King calls on strong beats. The Princess offers hints in the gaps."></canvas>
       <div class="story-card" id="storyCard" aria-live="polite">
         <span class="mono" id="storyPage"></span><h2 id="storyTitle"></h2><p id="storyText"></p>
       </div>
     </div>
     <div class="meter"><div id="progress"></div></div>
   </section>
+  <div id="levelSelect" role="group" aria-label="Test level select" hidden>
+    <button data-level="1">Level 1</button> /
+    <button data-level="2">Level 2</button> /
+    <button data-level="3">Level 3</button>
+  </div>
   <div class="controls">
     <div><h2 id="status" role="status">Press Space to continue.</h2><p id="hint"></p></div>
     <button id="action">Next →</button>
@@ -82,6 +89,7 @@
 
 // ── CONFIG ── HIT_WINDOW 和 airTime 以秒计，乐谱内的时长以拍计。
 const CONFIG = {
+  DEV_LEVEL_SELECT: true,
   levels: [
     {
       name: 'Tutorial', bpm: 80, goalSteps: 12, timeLimit: 25, dangerCue: 'full', slipSteps: 1, lure: 0.40, guideEvery: 1,
@@ -144,7 +152,24 @@ const el = id => document.getElementById(id);
 const canvas = el('scene');
 const ctx = canvas.getContext('2d');
 const game = { phase: 'story', page: 0, jump: null, steps: 0, start: 0, lastPress: -Infinity, slipped: false, heldTime: 0 };
-const impact = { at: -Infinity, step: 0, flash: false };
+const impact = { at: -Infinity, flash: false };
+let stoneHeights = [];
+function makeTerrain() {
+  stoneHeights = Array.from({ length: level.goalSteps + 1 }, () => Math.floor(Math.random()*17) - 8);
+}
+// Positions use platform indices and vertical pixels relative to the shared baseline.
+function jumpPose(jump, progress) {
+  const arc = 4*progress*(1-progress)*(jump.pulled ? 34 : 26);
+  return {
+    step: jump.from + (jump.to - jump.from)*progress,
+    y: jump.fromY + (stoneHeights[jump.to] - jump.fromY)*progress - arc
+  };
+}
+function heroPose(t) {
+  if (!game.jump) return { step: game.steps, y: stoneHeights[game.steps] };
+  const progress = Math.max(0, Math.min(1, (t-game.jump.start)/CONFIG.airTime));
+  return jumpPose(game.jump, progress);
+}
 let manualHints = false;
 let assistUntil = 0;
 let safeGaps = [];
@@ -365,7 +390,7 @@ function stopBeats() {
 function settleJump(t) {
   if (!game.jump || t < game.jump.start + CONFIG.airTime) return;
   if (game.jump.start + CONFIG.airTime > level.timeLimit) return;
-  game.steps++;
+  game.steps = game.jump.to;
   game.jump = null;
   if (game.steps === level.goalSteps) finish(true);
 }
@@ -381,19 +406,19 @@ function step() {
   // 同一个拍间只结算一次，长按和连点都不能连续刷步数。
   const interval = Math.floor(t / beat);
   const hit = inHitWindow(delta);
-  if (!hit && (game.jump || interval === game.lastInterval)) return;
+  if (game.jump?.pulled || (!hit && (game.jump || interval === game.lastInterval))) return;
+  const pose = heroPose(t);
+  const target = hit ? Math.max(0, game.steps - level.slipSteps) : game.steps + 1;
+  game.jump = { start: t, from: pose.step, fromY: pose.y, to: target, pulled: hit };
   game.lastInterval = interval;
   game.lastPress = t;
   game.slipped = hit;
   if (game.slipped) {
-    game.jump = null;
-    game.steps = Math.max(0, game.steps - level.slipSteps);
-    Object.assign(impact, { at: t, step: game.steps, flash: true });
+    Object.assign(impact, { at: t, flash: true });
     // 本拍输入已用掉，从下一次确实允许起跳的时刻开始计数。
-    grantHints((interval + 1) * beat);
+    grantHints(Math.max(t + CONFIG.airTime, (interval + 1) * beat));
     el('status').textContent = demonTaunts[Math.floor(Math.random() * demonTaunts.length)];
   } else {
-    game.jump = { start: t };
     el('status').textContent = 'Clear jump!';
   }
 }
@@ -410,7 +435,7 @@ el('hintToggle').addEventListener('click', () => {
 window.addEventListener('keydown', event => {
   if (event.code === 'KeyH' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) toggleHints();
   if (event.code === 'KeyD' && !event.repeat) el('debug').hidden = !el('debug').hidden;
-  if (event.code !== 'Space' || [el('sound'), el('hintToggle')].includes(event.target)) return;
+  if (event.code !== 'Space' || event.target?.dataset?.level || [el('sound'), el('hintToggle')].includes(event.target)) return;
   event.preventDefault();
   if (!event.repeat) act();
 });
@@ -497,8 +522,8 @@ function drawPrincess(x, floor) {
   triangle(x-5, floor-39, x+4, floor-37, x, floor-33, ink);
   triangle(x+1, floor-35, x+5, floor-40, x+5, floor-35, ink);
 }
-function runner(x, y, jumping, fallen, stretchX = 1, stretchY = 1) {
-  ctx.save(); ctx.translate(x, y - jumping * 26); ctx.scale(0.86 * stretchX, 0.86 * stretchY);
+function runner(x, y, fallen, stretchX = 1, stretchY = 1) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(0.86 * stretchX, 0.86 * stretchY);
   if (fallen) ctx.rotate(-0.65);
   ctx.lineCap = 'round';
   line(-2,-18,-8,-9,ink,6); line(-8,-9,-14,-2,ink,5);
@@ -511,19 +536,20 @@ function runner(x, y, jumping, fallen, stretchX = 1, stretchY = 1) {
   ctx.restore();
 }
 // 在同一条抛物线上采样两次，脚底作为挤压拉伸的锚点。
-function drawHero(t, left, stride, floor, flight) {
+function drawHero(t, left, stride, deck, flight) {
   const x = left + game.steps * stride;
   if (!game.jump) {
     const sinceLanding = t - game.lastPress - CONFIG.airTime;
     const squash = !game.slipped && sinceLanding >= 0 && game.phase === 'playing'
       ? Math.max(0, 1 - sinceLanding / 0.10) : 0;
-    runner(x, floor, 0, game.slipped && t - impact.at < 0.22, 1 + 0.2*squash, 1 - 0.2*squash);
+    runner(x, deck + stoneHeights[game.steps], game.slipped && t - impact.at < 0.22, 1 + 0.2*squash, 1 - 0.2*squash);
     return;
   }
   function pose(progress) {
     const launch = Math.max(0, 1 - 4*progress);
     const land = Math.max(0, 4*progress - 3);
-    runner(x + progress*stride, floor, 4*progress*(1-progress), false,
+    const position = jumpPose(game.jump, progress);
+    runner(left + position.step*stride, deck + position.y, game.jump.pulled && progress < 0.85,
       1 - 0.15*launch + 0.2*land, 1 + 0.2*launch - 0.2*land);
   }
   ctx.save();
@@ -534,6 +560,15 @@ function drawHero(t, left, stride, floor, flight) {
     pose(past);
   }
   ctx.restore();
+  if (game.jump.pulled && flight < 0.85) {
+    const pos = heroPose(t), px = left + pos.step*stride, py = deck + pos.y - 17;
+    ctx.save();
+    ctx.globalAlpha = 0.85*(1-flight);
+    line(px, py, px-8, py-5, coral, 2);
+    line(px-8, py-5, px-15, py-3, coral, 2);
+    line(px-15, py-3, px-26, py-13, coral, 2);
+    ctx.restore();
+  }
   pose(flight);
 }
 // 魔王浮字与输入判定共用同一重音窗口；公主只在窗口外提示。
@@ -648,6 +683,26 @@ function drawSun(x, y, restRadius, pulse, eyeFlash) {
     ctx.restore();
   }
 }
+function drawPlatforms(w, h, left, stride, deck, danger) {
+  const half = stride*0.29, gap = stride-2*half;
+  const spikeColor = danger && level.dangerCue !== 'faint' ? coral : '#748f82';
+  rect(0, deck+9, w, h-deck-9, '#102527');
+  for (let i = 0; i < stoneHeights.length; i++) {
+    const x = left+i*stride, top = deck+stoneHeights[i];
+    const edge = i === 0 ? 0 : x-half;
+    const end = i === level.goalSteps ? w : x+half;
+    rect(edge, top, end-edge, h-top, ink);
+    rect(edge, top, end-edge, 4, light);
+    rect(edge+2, top+5, end-edge-4, 4, '#748f82');
+    line(edge+3, top+12, edge+(end-edge)*0.30, top+17, '#466360', 2);
+    if (i === level.goalSteps) break;
+    const count = Math.max(2, Math.round(gap/9)), tooth = gap/count;
+    for (let n = 0; n < count; n++) {
+      const base = end+n*tooth, point = h-7-(n%2 ? 11 : 16);
+      triangle(base,h, base+tooth*0.55,point, base+tooth,h,spikeColor);
+    }
+  }
+}
 function drawScene(t, active) {
   const w = canvas.clientWidth, h = canvas.clientHeight;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -674,10 +729,11 @@ function drawScene(t, active) {
     const amplitude = 5*(1 - hitAge/0.15);
     ctx.translate(amplitude*Math.cos(120*hitAge), amplitude*Math.sin(170*hitAge));
   }
-  const left = 24, right = w - 32, deck = h*0.76;
+  const left = 42, right = w - 32, deck = h*0.76;
   const stride = (right-left) / level.goalSteps;
   const flight = game.jump ? Math.max(0, Math.min(1, (t-game.jump.start)/CONFIG.airTime)) : 0;
-  const travel = (game.steps + flight) * stride;
+  const position = heroPose(t);
+  const travel = position.step * stride;
   const demon = scene.source === 'demon';
   const sx = w*0.7, sy = h*(demon ? 0.45 : 0.36);
   const radius = Math.min(w*0.12, h*(demon ? 0.235 : 0.27));
@@ -691,31 +747,19 @@ function drawScene(t, active) {
     const eyes = active && t >= 0 ? drawWaves(sx, sy, radius, t, accent) : 0;
     drawDemon(sx, sy, radius, eyes);
   }
-  for (let x = -20; x < w + 100; x += 115) {
-    line(x,deck-12,x,deck-30,ink,2);
-    line(x,deck-27,x+115,deck-27,'#536f65',1);
-  }
-  rect(0,deck-2,w,5,light); rect(0,deck+3,w,h-deck,ink);
-  const truss = danger && level.dangerCue !== 'faint' ? coral : '#466360';
-  for (let x = -40; x < w; x += 49) {
-    line(x,deck+10,x+24,h-4,truss,2);
-    line(x+24,h-4,x+49,deck+10,truss,2);
-  }
-  for (let i = 0; i <= level.goalSteps; i++) {
-    const x = left + (right-left)*i/level.goalSteps;
-    rect(x,deck+4,2,i%4===0 ? 8 : 4,'#90a899');
-  }
-  line(right,deck-2,right,deck-50,ink,3);
+  drawPlatforms(w, h, left, stride, deck, danger);
+  const finishY = deck + stoneHeights[level.goalSteps], flagX = right + 6;
+  line(flagX,finishY,flagX,finishY-48,ink,3);
   for (let row = 0; row < 3; row++) for (let col = 0; col < 4; col++) {
-    rect(right+col*5,deck-50+row*5,5,5,(row+col)%2 ? light : ink);
+    rect(flagX+col*5,finishY-48+row*5,5,5,(row+col)%2 ? light : ink);
   }
-  if (scene.princess) drawPrincess(left+32, deck-3);
-  drawHero(t, left, stride, deck-2, flight);
+  if (scene.princess) drawPrincess(left-28, deck+stoneHeights[0]);
+  drawHero(t, left, stride, deck, flight);
   if (active && hitAge >= 0 && hitAge < 0.55) {
     ctx.save();
     ctx.globalAlpha = 1 - hitAge/0.55;
     ctx.textAlign = 'center'; ctx.font = 'bold 18px ui-monospace, monospace';
-    const x = left + impact.step*stride, y = deck - 53 - 32*hitAge;
+    const x = left + position.step*stride, y = deck + position.y - 53 - 32*hitAge;
     ctx.lineWidth = 3; ctx.strokeStyle = ink; ctx.strokeText('-1', x, y);
     ctx.fillStyle = coral; ctx.fillText('-1', x, y);
     ctx.restore();
@@ -747,16 +791,18 @@ function tick() {
   paint(t, true);
   frame = requestAnimationFrame(tick);
 }
-async function begin() {
+async function begin(fromURL = false) {
   const resume = game.phase === 'paused';
   if (game.phase === 'clear') selectLevel(levelIndex + 1);
   if (game.phase === 'won') selectLevel(0);
   el('storyCard').hidden = true;
+  el('levelSelect').hidden = true;
   const t = resume ? game.heldTime : -CONFIG.countInBeats * beat;
   game.phase = 'starting';
-  await enableAudio();
+  if (!fromURL) await enableAudio();
   if (!resume) {
     Object.assign(game, { steps: 0, jump: null, lastInterval: -1, lastPress: -Infinity, slipped: false });
+    makeTerrain();
     prepareDangerCues();
     impact.at = -Infinity;
     impact.flash = false;
@@ -784,6 +830,10 @@ function pause() {
   el('action').textContent = 'Resume →';
 }
 function finish(won) {
+  if (!won && game.jump?.pulled) {
+    game.steps = game.jump.to;
+    game.jump = null;
+  }
   game.heldTime = won ? game.lastPress + CONFIG.airTime : level.timeLimit;
   const nextLevel = won && levelIndex < CONFIG.levels.length - 1;
   game.phase = nextLevel ? 'clear' : won ? 'won' : 'lost';
@@ -791,7 +841,7 @@ function finish(won) {
   cancelAnimationFrame(frame);
   paint(game.heldTime, false);
   if (nextLevel) {
-    el('status').textContent = 'The Princess whispers, “He plays faster on the next bridge.”';
+    el('status').textContent = 'The Princess whispers, “He plays faster up ahead.”';
     el('action').textContent = 'Start level ' + (levelIndex + 2) + ' →';
   } else {
     el('status').textContent = won ? 'The drums play on. The hero chooses his own steps.' : "Time’s up! Distance: " + game.steps + ' / ' + level.goalSteps;
@@ -819,9 +869,42 @@ function showStory(page) {
   el('action').textContent = page === story.length - 1 ? 'Start tutorial →' : 'Next →';
 }
 selectLevel(0);
+makeTerrain();
 showStory(0);
 el('debug').textContent = 'Waiting for a jump…';
 paint(0, false);
+
+// Set DEV_LEVEL_SELECT to false to disable the entire test entry path.
+if (CONFIG.DEV_LEVEL_SELECT) {
+  const picker = el('levelSelect');
+  picker.hidden = false;
+  function startTestLevel(value, fromURL = false) {
+    if (game.phase !== 'story' || !/^[1-3]$/.test(value)) return;
+    selectLevel(Number(value) - 1);
+    begin(fromURL);
+  }
+  picker.addEventListener('click', event => {
+    if (event.target.dataset.level) startTestLevel(event.target.dataset.level);
+  });
+  window.addEventListener('keydown', event => {
+    if (!event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) startTestLevel(event.key);
+  });
+  const requested = new URLSearchParams(window.location.search).get('level');
+  if (/^[1-3]$/.test(requested)) {
+    // A deep link can play immediately on the visual clock. Unlock audio on input.
+    function unlock() {
+      window.removeEventListener('keydown', unlock);
+      window.removeEventListener('click', unlock);
+      if (!audio && !muted && game.phase === 'playing') {
+        pause();
+        begin();
+      }
+    }
+    window.addEventListener('keydown', unlock);
+    window.addEventListener('click', unlock);
+    startTestLevel(requested, true);
+  }
+}
 </script>
 </body>
 </html>
