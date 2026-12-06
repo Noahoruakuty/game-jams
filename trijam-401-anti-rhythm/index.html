@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>逆节奏 · Anti-Rhythm</title>
+<style>
+  :root { color-scheme: dark; --ink: #102527; --panel: #172f31; --paper: #f4efdb; --mint: #9fc4ae; --orange: #ff8054; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--ink); color: var(--paper);
+    font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  main { width: min(100% - 32px, 970px); margin: auto; padding: clamp(18px, 4vh, 42px) 0 24px; }
+  header, .heading, .controls, .readout { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  header { border-bottom: 1px solid #48615c; padding-bottom: 10px; }
+  .mono, button, .readout { font-family: ui-monospace, "SFMono-Regular", Consolas, monospace; }
+  .mono { font-size: 12px; letter-spacing: .09em; }
+  .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; }
+  .mark { width: 24px; height: 18px; background: var(--orange); clip-path: polygon(0 83%,22% 21%,38% 56%,59% 0,75% 42%,100% 11%,75% 82%,58% 47%,38% 100%,21% 68%); }
+  button { cursor: pointer; color: inherit; background: transparent; border: 1px solid #6c8379; border-radius: 3px; padding: 8px 14px; font-size: 14px; }
+  button:focus-visible { outline: 3px solid var(--paper); outline-offset: 3px; }
+  .heading { align-items: end; margin: 22px 0 14px; }
+  h1 { margin: 0; font-size: clamp(2.6rem, 6vw, 4.4rem); line-height: 1.1; letter-spacing: -.055em; }
+  .en { color: var(--mint); font-size: clamp(12px, 2vw, 20px); margin-left: 14px; letter-spacing: -.03em; white-space: nowrap; }
+  .tempo { white-space: nowrap; color: var(--orange); font-weight: 700; }
+  .instrument { background: var(--panel); border: 1px solid #526c64; border-radius: 5px; overflow: hidden; }
+  .readout { padding: 10px 16px; font-size: 14px; }
+  .readout b { font-weight: 650; color: var(--mint); font-variant-numeric: tabular-nums; }
+  canvas { width: 100%; height: clamp(170px, 32vh, 330px); display: block; background: #a8bfa9; }
+  .meter { height: 4px; background: #49655e; }
+  #progress { background: var(--orange); height: 100%; width: 0; }
+  .controls { margin: 16px 0 8px; }
+  h2 { font-size: clamp(20px, 3vw, 28px); margin: 0; }
+  p { margin: 5px 0 0; color: #c3d2c4; font-size: 15px; line-height: 1.55; }
+  #action { flex: none; background: var(--orange); border: 1px solid var(--orange); color: #182726; min-width: 150px;
+    padding: 13px 22px; font: 750 17px system-ui, sans-serif; touch-action: manipulation; user-select: none; }
+  #action:active { transform: translateY(1px); }
+  @media (max-width: 590px) {
+    .heading { margin: 16px 0 12px; } .en { display: block; margin: 4px 0 0; }
+    .controls { align-items: stretch; flex-direction: column; gap: 12px; } #action { width: 100%; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header><span class="brand mono"><i class="mark" aria-hidden="true"></i> TRIJAM #401</span><button id="sound" aria-pressed="true">鼓声 开</button></header>
+  <div class="heading"><h1>逆节奏<span class="en mono" lang="en">ANTI-RHYTHM</span></h1><span class="tempo mono" id="tempo"></span></div>
+  <section class="instrument" aria-label="赛道">
+    <div class="readout"><span>距离 <b id="distance"></b></span><span>剩余 <b id="timer"></b></span></div>
+    <canvas id="scene" aria-label="角色沿高架桥向右侧的方格旗前进。背景圆环随鼓点收紧。"></canvas>
+    <div class="meter"><div id="progress"></div></div>
+  </section>
+  <div class="controls">
+    <div><h2 id="status" role="status">在两声鼓之间迈步。</h2><p id="hint"></p></div>
+    <button id="action">开始挑战 →</button>
+  </div>
+</main>
+<script>
+'use strict';
+
+// ── CONFIG ── 时间单位统一用秒。dangerWindow 是鼓点前后各自的危险时长。
+const CONFIG = {
+  bpm: 96, dangerWindow: 0.115, goalSteps: 24, slipSteps: 2, timeLimit: 23,
+  countInBeats: 3, scheduleAhead: 0.12, schedulerMs: 25
+};
+const beat = 60 / CONFIG.bpm;
+const el = id => document.getElementById(id);
+const canvas = el('scene');
+const ctx = canvas.getContext('2d');
+const game = { phase: 'ready', steps: 0, start: 0, lastPress: -Infinity, slipped: false, heldTime: 0 };
+let audio, volume, scheduler, nextBeat, muted = false, frame = 0;
+const now = () => audio ? audio.currentTime : performance.now() / 1000;
+const elapsed = () => now() - game.start;
+
+// ── 鼓点排程 ── 定时器只负责提前排队，振荡器按音频时钟发声。
+async function enableAudio() {
+  if (muted && !audio) return;
+  try {
+    if (!audio) {
+      const Audio = window.AudioContext || window.webkitAudioContext;
+      audio = new Audio();
+      volume = audio.createGain();
+      volume.connect(audio.destination);
+    }
+    await audio.resume();
+  } catch {
+    // 浏览器无音频能力时，保留同样的视觉节拍与输入判定。
+    audio = null;
+    volume = null;
+  }
+}
+function kick(time, accent) {
+  const osc = audio.createOscillator();
+  const env = audio.createGain();
+  osc.frequency.setValueAtTime(accent ? 145 : 115, time);
+  osc.frequency.exponentialRampToValueAtTime(42, time + 0.11);
+  env.gain.setValueAtTime(0.001, time);
+  env.gain.exponentialRampToValueAtTime(0.55, time + 0.005);
+  env.gain.exponentialRampToValueAtTime(0.001, time + 0.15);
+  osc.connect(env);
+  env.connect(volume);
+  osc.start(time);
+  osc.stop(time + 0.16);
+  osc.onended = () => { osc.disconnect(); env.disconnect(); };
+}
+function queueBeats() {
+  if (!audio) return;
+  const clock = now();
+  // 页面卡顿后直接跳到当前拍，避免把过期鼓点一起播放。
+  nextBeat = Math.max(nextBeat, Math.floor((clock - game.start) / beat));
+  while (game.start + nextBeat * beat <= clock + CONFIG.scheduleAhead) {
+    if (nextBeat * beat >= CONFIG.timeLimit) break;
+    const time = game.start + nextBeat * beat;
+    if (time >= clock - 0.025) kick(Math.max(time, clock), nextBeat % 4 === 0);
+    nextBeat++;
+  }
+}
+function startBeats(t) {
+  nextBeat = Math.ceil(t / beat);
+  if (volume) volume.gain.value = muted ? 0 : 1;
+  queueBeats();
+  scheduler = setInterval(queueBeats, CONFIG.schedulerMs);
+}
+function stopBeats() {
+  clearInterval(scheduler);
+  if (volume) volume.gain.value = 0;
+}
+
+// ── 输入判定 ── 到最近鼓点的距离同时覆盖“抢拍”和“拖拍”的情形。
+function step() {
+  const t = elapsed();
+  if (t < 0 || t >= CONFIG.timeLimit) return;
+  const beatIndex = Math.round(t / beat);
+  const offset = Math.abs(t - beatIndex * beat);
+  // 同一个拍间只结算一次，长按和连点都不能连续刷步数。
+  const interval = Math.floor(t / beat);
+  if (interval === game.lastInterval) return;
+  game.lastInterval = interval;
+  game.lastPress = t;
+  game.slipped = offset <= CONFIG.dangerWindow;
+  game.steps = game.slipped ? Math.max(0, game.steps - CONFIG.slipSteps) : game.steps + 1;
+  el('status').textContent = game.slipped ? '踩中鼓点，滑倒了！' : '错开了，前进一步。';
+  if (game.steps >= CONFIG.goalSteps) finish(true);
+}
+function act() {
+  if (game.phase === 'playing') step();
+  else if (['ready', 'paused', 'won', 'lost'].includes(game.phase)) begin();
+}
+el('action').addEventListener('click', act);
+window.addEventListener('keydown', event => {
+  if (event.code !== 'Space' || event.target === el('sound')) return;
+  event.preventDefault();
+  if (!event.repeat) act();
+});
+el('sound').addEventListener('click', async () => {
+  muted = !muted;
+  el('sound').setAttribute('aria-pressed', String(!muted));
+  el('sound').textContent = muted ? '鼓声 关' : '鼓声 开';
+  // 静音起步的局使用原时钟直到结束，启用声音时将时钟原点同步过去。
+  if (!muted && !audio && game.phase === 'playing') {
+    pause();
+    await begin();
+  }
+  if (volume) volume.gain.value = !muted && game.phase === 'playing' ? 1 : 0;
+  el('action').focus({ preventScroll: true });
+});
+
+// ── 绘制 ── 以桥面为基准绘制几何城市、唱片形太阳、人物和终点旗。
+const ink = '#193537', light = '#f5edcf', coral = '#ff8054';
+function rect(x, y, w, h, color) {
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, w, h);
+}
+function line(x, y, x2, y2, color, width = 2) {
+  ctx.beginPath();
+  ctx.moveTo(x, y); ctx.lineTo(x2, y2);
+  ctx.lineWidth = width; ctx.strokeStyle = color; ctx.stroke();
+}
+function circle(x, y, radius, color) {
+  ctx.beginPath(); ctx.arc(x, y, radius, 0, 2 * Math.PI);
+  ctx.fillStyle = color; ctx.fill();
+}
+function skyline(w, h, base, color, spacing, seed) {
+  for (let i = 0; i * spacing < w; i++) {
+    const height = (0.14 + 0.18 * (0.5 + 0.5 * Math.sin(i * 7.3 + seed))) * h;
+    const x = i * spacing;
+    rect(x, base - height, spacing * 0.82, height, color);
+    if (i % 3 === 0) rect(x + 3, base - height - 7, spacing * 0.45, 8, color);
+  }
+}
+function runner(x, y, jumping, fallen) {
+  ctx.save(); ctx.translate(x, y - jumping * 8); ctx.scale(0.86, 0.86);
+  if (fallen) ctx.rotate(-0.65);
+  ctx.lineCap = 'round';
+  line(-2,-18,-8,-9,ink,6); line(-8,-9,-14,-2,ink,5);
+  line(0,-18,8,-12,ink,6); line(8,-12,5,-2,ink,5);
+  line(-1,-21,2,-32,ink,11);
+  line(0,-29,-9,-24,ink,4); line(-9,-24,-13,-27,ink,4);
+  line(3,-28,10,-24,ink,4); line(10,-24,15,-28,ink,4);
+  circle(3,-39,7,ink); rect(2,-41,8,3,light);
+  line(-2,-34,-13,-37,coral,4);
+  ctx.restore();
+}
+function drawScene(t, active) {
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (canvas.width !== Math.round(w*dpr) || canvas.height !== Math.round(h*dpr)) {
+    canvas.width = Math.round(w*dpr); canvas.height = Math.round(h*dpr);
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  rect(0,0,w,h,'#a8bfa9');
+  const phase = ((t / beat) % 1 + 1) % 1;
+  const pulse = active ? Math.max(0, 1 - phase * 4) : 0;
+  const sx = w * 0.7, sy = h * 0.36, radius = Math.min(w * 0.12, h * 0.27);
+  circle(sx,sy,radius + (active ? phase * 12 : 7) + 2,'#798f7f');
+  circle(sx,sy,radius + (active ? phase * 12 : 7),'#a8bfa9');
+  circle(sx,sy,radius + pulse * 3,coral);
+  // 唱片沟槽和远景楼群位于桥面后方。
+  for (let i = 1; i <= 5; i++) {
+    const y = radius * (0.13 + i * 0.13), half = Math.sqrt(radius * radius - y * y);
+    rect(sx-half,sy+y,2*half,1+i*0.55,'#a8bfa9');
+  }
+  const deck = h * 0.76;
+  skyline(w,h,deck,'#91ab99',34,2);
+  skyline(w,h*0.68,deck,'#748f82',47,9);
+  for (let x = -20; x < w + 100; x += 115) {
+    line(x,deck-12,x,deck-30,ink,2);
+    line(x,deck-27,x+115,deck-27,'#536f65',1);
+  }
+  rect(0,deck-2,w,5,light); rect(0,deck+3,w,h-deck,ink);
+  for (let x = -40; x < w; x += 49) {
+    line(x,deck+10,x+24,h-4,'#466360',2);
+    line(x+24,h-4,x+49,deck+10,'#466360',2);
+  }
+  const left = 24, right = w - 32;
+  for (let i = 0; i <= CONFIG.goalSteps; i++) {
+    const x = left + (right-left)*i/CONFIG.goalSteps;
+    rect(x,deck+4,2,i%4===0 ? 8 : 4,'#90a899');
+  }
+  line(right,deck-2,right,deck-50,ink,3);
+  for (let row = 0; row < 3; row++) for (let col = 0; col < 4; col++) {
+    rect(right+col*5,deck-50+row*5,5,5,(row+col)%2 ? light : ink);
+  }
+  const age = t - game.lastPress;
+  const jump = age >= 0 && age < 0.22 ? Math.sin(Math.PI * age / 0.22) : 0;
+  runner(left+(right-left)*game.steps/CONFIG.goalSteps,deck-2,jump,game.slipped && jump > 0);
+}
+function paint(t, active) {
+  drawScene(t, active);
+  el('distance').textContent = game.steps + ' / ' + CONFIG.goalSteps;
+  el('timer').textContent = Math.max(0, CONFIG.timeLimit - Math.max(0,t)).toFixed(1) + ' s';
+  el('progress').style.width = (100 * game.steps / CONFIG.goalSteps) + '%';
+}
+
+// ── 关卡流程 ── 准备 → 数拍 → 跑桥 → 胜利或超时。切到后台时冻结比赛。
+function tick() {
+  if (game.phase !== 'playing') return;
+  const t = elapsed();
+  if (t >= CONFIG.timeLimit) { finish(false); return; }
+  if (t < 0) el('status').textContent = '听鼓准备 · ' + Math.ceil(-t / beat);
+  else if (game.lastPress === -Infinity) el('status').textContent = '鼓响忍住，拍间迈步。';
+  paint(t, true);
+  frame = requestAnimationFrame(tick);
+}
+async function begin() {
+  const resume = game.phase === 'paused';
+  const t = resume ? game.heldTime : -CONFIG.countInBeats * beat;
+  game.phase = 'starting';
+  await enableAudio();
+  if (!resume) Object.assign(game, { steps: 0, lastInterval: -1, lastPress: -Infinity, slipped: false });
+  game.phase = 'playing';
+  game.start = now() - t;
+  el('action').textContent = '迈步 · 空格';
+  el('status').textContent = '鼓响忍住，拍间迈步。';
+  startBeats(t);
+  if (document.hidden) pause();
+  else tick();
+}
+function pause() {
+  if (game.phase !== 'playing') return;
+  game.heldTime = elapsed();
+  game.phase = 'paused';
+  stopBeats();
+  cancelAnimationFrame(frame);
+  paint(game.heldTime, false);
+  el('status').textContent = '已暂停';
+  el('action').textContent = '继续挑战 →';
+}
+function finish(won) {
+  game.heldTime = won ? elapsed() : CONFIG.timeLimit;
+  game.phase = won ? 'won' : 'lost';
+  stopBeats();
+  cancelAnimationFrame(frame);
+  paint(game.heldTime, false);
+  el('status').textContent = won ? '抵达终点！' : '时间到，还差 ' + (CONFIG.goalSteps-game.steps) + ' 步。';
+  el('action').textContent = '再来一次 ↻';
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+window.addEventListener('resize', () => {
+  if (game.phase !== 'playing') paint(game.heldTime, false);
+});
+el('tempo').textContent = CONFIG.bpm + ' BPM';
+el('hint').textContent = '按空格或点按钮迈步。踩中鼓点退 ' + CONFIG.slipSteps + ' 步，每两声鼓之间只能迈一步。';
+paint(0, false);
+</script>
+</body>
+</html>
