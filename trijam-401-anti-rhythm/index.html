@@ -32,10 +32,14 @@
   #action.tempted { transform: scale(var(--beat-scale)); box-shadow: 0 0 var(--beat-glow) var(--orange); }
   .story-card { position: absolute; inset: 0; display: grid; align-content: center; gap: 8px;
     padding: 12px clamp(16px, 5vw, 56px); background: linear-gradient(90deg, #102527fa 20%, #102527dc 62%, #10252748); }
-  .story-card[hidden], #debug[hidden] { display: none; }
+  .controls[hidden], .shortcuts[hidden], .story-card[hidden], #debug[hidden] { display: none; }
   .story-card .mono { color: var(--orange); }
   .story-card h2 { max-width: 23em; line-height: 1.3; }
   .story-card p { margin: 0; max-width: 27em; color: var(--paper); }
+  #endingCard { overflow-y: auto; align-content: safe center; }
+  #endingCard small { color: var(--mint); }
+  #replay { justify-self: start; background: var(--orange); color: var(--ink); font-weight: 700; }
+  @media (max-width: 590px) { .stage:has(#endingCard:not([hidden])) canvas { min-height: 230px; } }
   #debug { display: block; margin-top: 10px; color: var(--mint); font-variant-numeric: tabular-nums; }
   #levelSelect { margin: 8px 0; }
   #levelSelect button { margin-right: 4px; }
@@ -67,6 +71,12 @@
       <div class="story-card" id="storyCard" aria-live="polite">
         <span class="mono" id="storyPage"></span><h2 id="storyTitle"></h2><p id="storyText"></p>
       </div>
+      <section class="story-card" id="endingCard" aria-labelledby="endingTitle" hidden>
+        <h2 id="endingTitle">The beat goes on.</h2>
+        <p>The Demon King's drums still play — but the hero chooses his own steps now.</p>
+        <small>Thanks for playing · Trijam #401 · Theme: Intrusive Thoughts</small>
+        <button id="replay">Play again ↻</button>
+      </section>
     </div>
     <div class="meter"><div id="progress"></div></div>
   </section>
@@ -75,11 +85,11 @@
     <button data-level="2">Level 2</button> /
     <button data-level="3">Level 3</button>
   </div>
-  <div class="controls">
+  <div class="controls" id="controls">
     <div><h2 id="status" role="status">Press Space to continue.</h2><p id="hint"></p></div>
     <button id="action">Next →</button>
   </div>
-  <div class="shortcuts"><small class="mono">D · Timing debug</small>
+  <div class="shortcuts" id="shortcuts"><small class="mono">D · Timing debug</small>
     <button id="hintToggle" aria-pressed="false" aria-keyshortcuts="H">H · Jump hints off</button>
   </div>
   <output id="debug" class="mono" hidden></output>
@@ -160,6 +170,9 @@ const ctx = canvas.getContext('2d');
 const game = { phase: 'story', page: 0, jump: null, steps: 0, start: 0, lastPress: -Infinity, slipped: false, heldTime: 0 };
 const impact = { at: -Infinity, flash: false };
 const fx = [];
+const ending = { started: 0, fadeTime: 1.5, cardTime: 3.2 };
+const endingAge = () => (performance.now() - ending.started) / 1000;
+const inEnding = () => game.phase === 'victory' || game.phase === 'won';
 function spawnBurst(step, y, t, count, colors, speedX = 1, speedY = 1, size = 3, life = 0.42) {
   for (let i = 0; i < count; i++) {
     const a = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.7;
@@ -217,16 +230,16 @@ async function enableAudio() {
   }
 }
 // 换关时编译一次。音符、引诱和判定共用同一个循环长度和重音表。
-function readScore(song) {
+function readScore(song, beatSeconds = beat) {
   let beats = 0;
   const accents = [];
   const notes = song.notes.map(([pitch, length, accent]) => {
-    const start = beats * beat;
+    const start = beats * beatSeconds;
     if (accent) accents.push(start);
     beats += length;
-    return { pitch, start, duration: length * beat, accent };
+    return { pitch, start, duration: length * beatSeconds, accent };
   });
-  return { song, notes, accents, duration: beats * beat };
+  return { song, notes, accents, duration: beats * beatSeconds };
 }
 function nearestAccent(t) {
   const cycle = Math.max(0, Math.floor(t / score.duration));
@@ -416,8 +429,10 @@ function settleJump(t) {
   spawnBurst(game.steps, stoneHeights[game.steps] - 2, t, pulled ? 7 : 5,
     pulled ? [coral, light] : [level.scene.stoneTrim, light], 1.0, 0.7, 2.8, 0.34);
   if (game.steps === level.goalSteps) {
-    spawnBurst(game.steps + 0.15, stoneHeights[game.steps] - 42, t, 18,
-      [coral, light, '#9fc4ae'], 1.8, 1.9, 3.6, 0.9);
+    if (levelIndex < CONFIG.levels.length - 1) {
+      spawnBurst(game.steps + 0.15, stoneHeights[game.steps] - 42, t, 18,
+        [coral, light, '#9fc4ae'], 1.8, 1.9, 3.6, 0.9);
+    }
     finish(true);
   }
 }
@@ -454,7 +469,7 @@ function step() {
 function act() {
   if (game.phase === 'playing') step();
   else if (game.phase === 'story' && game.page < story.length - 1) showStory(++game.page);
-  else if (['story', 'paused', 'clear', 'won', 'lost'].includes(game.phase)) begin();
+  else if (['story', 'paused', 'clear', 'lost'].includes(game.phase)) begin();
 }
 el('action').addEventListener('click', act);
 el('hintToggle').addEventListener('click', () => {
@@ -462,6 +477,7 @@ el('hintToggle').addEventListener('click', () => {
   el('action').focus({ preventScroll: true });
 });
 window.addEventListener('keydown', event => {
+  if (inEnding()) return;
   if (event.code === 'KeyH' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) toggleHints();
   if (event.code === 'KeyD' && !event.repeat) el('debug').hidden = !el('debug').hidden;
   if (event.code !== 'Space' || event.target?.dataset?.level || [el('sound'), el('hintToggle')].includes(event.target)) return;
@@ -477,8 +493,12 @@ el('sound').addEventListener('click', async () => {
     pause();
     await begin();
   }
-  if (volume) volume.gain.value = !muted && game.phase === 'playing' ? 1 : 0;
-  el('action').focus({ preventScroll: true });
+  if (!muted && !audio && inEnding()) {
+    await enableAudio();
+    if (inEnding()) playVictoryMelody(endingAge());
+  }
+  if (volume) volume.gain.value = !muted && (game.phase === 'playing' || inEnding()) ? 1 : 0;
+  if (!inEnding()) el('action').focus({ preventScroll: true });
 });
 
 // ── 绘制 ── 以桥面为基准绘制几何城市、唱片形太阳、人物和终点旗。
@@ -779,7 +799,7 @@ function drawWaves(x, y, radius, t, accent) {
   ctx.restore();
   return eyeFlash;
 }
-function drawDemon(x, y, radius, eyeFlash, t, pulse) {
+function drawDemon(x, y, radius, eyeFlash, t, pulse, retreat = 0) {
   const cloak = level.scene.sourceColor;
   ctx.save();
   ctx.translate(x, y); ctx.scale(radius, radius);
@@ -792,6 +812,12 @@ function drawDemon(x, y, radius, eyeFlash, t, pulse) {
     const tipY = -0.90 - 0.19*flicker;
     triangle(side*0.88-0.09,-0.90, side*0.88+sway,tipY, side*0.88+0.09,-0.90, coral);
     triangle(side*0.88-0.045,-0.90, side*0.88+sway*0.6,-0.90-0.10*flicker, side*0.88+0.045,-0.90, light);
+  }
+  if (retreat >= 1) { ctx.restore(); return; }
+  ctx.translate(0, retreat*0.82);
+  ctx.scale(1-retreat*0.86, 1-retreat*0.86);
+  ctx.globalAlpha = 1-retreat;
+  for (const side of [-1, 1]) {
     triangle(side*0.15,-0.35, side*0.68,-0.95, side*0.48,-0.16, cloak);
   }
   triangle(0,-0.28, -0.9,1.24, 0.9,1.24, cloak);
@@ -847,7 +873,7 @@ function drawSun(x, y, restRadius, pulse, eyeFlash, skyFill) {
   }
 }
 // 三关专属的零状态微动态与空气层，暂停时随 t 自然定格。
-function drawAtmosphere(w, h, deck, t, kind, slot, sx, sy, radius, pulse, travel) {
+function drawAtmosphere(w, h, deck, t, kind, slot, sx, sy, radius, pulse, travel, retreat = 0) {
   ctx.save();
   if (kind === 'dawn' && slot === 'back') {
     // 太阳背后极淡的旋转晨光放射线
@@ -951,10 +977,10 @@ function drawAtmosphere(w, h, deck, t, kind, slot, sx, sy, radius, pulse, travel
     // 魔王王座后方的巨大哥特玫瑰花窗/诅咒法阵
     ctx.save();
     ctx.translate(sx, sy - radius*0.06);
-    ctx.rotate(t * 0.16);
+    ctx.rotate((inEnding() ? game.heldTime : t) * 0.16);
     const r = radius * 1.72;
     ctx.strokeStyle = coral;
-    ctx.globalAlpha = 0.12 + 0.14 * pulse;
+    ctx.globalAlpha = (0.12 + 0.14 * pulse) * (1-retreat);
     ctx.lineWidth = 1.5;
     ctx.beginPath(); ctx.arc(0, 0, r, 0, 2*Math.PI); ctx.stroke();
     ctx.beginPath(); ctx.arc(0, 0, r*0.76, 0, 2*Math.PI); ctx.stroke();
@@ -1026,7 +1052,7 @@ function drawPlatforms(w, h, left, stride, deck, danger) {
     }
   }
 }
-function drawScene(t, active) {
+function drawScene(t, active, victoryTime = 0) {
   const w = canvas.clientWidth, h = canvas.clientHeight;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   if (canvas.width !== Math.round(w*dpr) || canvas.height !== Math.round(h*dpr)) {
@@ -1038,8 +1064,17 @@ function drawScene(t, active) {
   const skyGrad = ctx.createLinearGradient(0, 0, 0, deck);
   scene.skyGrad.forEach((c, idx) => skyGrad.addColorStop(idx / (scene.skyGrad.length - 1), c));
   rect(0, 0, w, h, skyGrad);
+  const retreat = Math.min(1, victoryTime / ending.fadeTime);
+  if (retreat > 0) {
+    const dawn = ctx.createLinearGradient(0, 0, 0, deck);
+    const stops = CONFIG.levels[0].scene.skyGrad;
+    stops.forEach((color, i) => dawn.addColorStop(i / (stops.length-1), color));
+    ctx.save(); ctx.globalAlpha = retreat;
+    rect(0, 0, w, h, dawn);
+    ctx.restore();
+  }
   const phase = ((t / beat) % 1 + 1) % 1;
-  const accent = nearestAccent(t);
+  const accent = active ? nearestAccent(t) : { delta: Infinity, index: -1 };
   const pulse = active && t >= 0 ? Math.max(0, 1 - Math.abs(accent.delta) / CONFIG.HIT_WINDOW) : 0;
   const danger = active && t >= 0 && showDangerCue(t, accent);
   el('stage').classList.toggle('danger', danger);
@@ -1055,7 +1090,8 @@ function drawScene(t, active) {
     const amplitude = 5*(1 - hitAge/0.15);
     ctx.translate(amplitude*Math.cos(120*hitAge), amplitude*Math.sin(170*hitAge));
   }
-  const left = 42, right = w - 32;
+  const pan = Math.min(84, w*0.12) * retreat;
+  const left = 42-pan, right = w-32-pan;
   const stride = (right-left) / level.goalSteps;
   const flight = game.jump ? Math.max(0, Math.min(1, (t-game.jump.start)/CONFIG.airTime)) : 0;
   const position = heroPose(t);
@@ -1063,7 +1099,7 @@ function drawScene(t, active) {
   const demon = scene.source === 'demon';
   const sx = w*0.7, sy = h*(demon ? 0.45 : 0.36);
   const radius = Math.min(w*0.12, h*(demon ? 0.235 : 0.27));
-  drawAtmosphere(w, h, deck, t, scene.atmosphere, 'back', sx, sy, radius, pulse, travel);
+  drawAtmosphere(w, h, deck, t, scene.atmosphere, 'back', sx, sy, radius, pulse, travel, retreat);
   if (!demon) {
     const eyes = active && t >= 0 ? drawWaves(sx, sy, radius, t, accent) : 0;
     drawSun(sx, sy, radius, pulse, eyes, skyGrad);
@@ -1073,7 +1109,7 @@ function drawScene(t, active) {
   drawLayer(w, h, deck, scene.near, true, travel, t, pulse);
   if (demon) {
     const eyes = active && t >= 0 ? drawWaves(sx, sy, radius, t, accent) : 0;
-    drawDemon(sx, sy, radius, eyes, t, pulse);
+    drawDemon(sx, sy, radius, eyes, t, pulse, retreat);
   }
   drawAtmosphere(w, h, deck, t, scene.atmosphere, 'fore', sx, sy, radius, pulse, travel);
   drawPlatforms(w, h, left, stride, deck, danger);
@@ -1087,6 +1123,12 @@ function drawScene(t, active) {
   const princessHelping = active && t >= 0 && !inHitWindow(accent.delta) &&
     ((phase >= 0.68 && Math.floor(t / beat) % level.guideEvery === 0) || manualHints || autoHintsActive(t));
   if (scene.princess) drawPrincess(left-28, deck+stoneHeights[0], t, princessHelping);
+  if (victoryTime > 0.55) {
+    const walk = Math.min(1, (victoryTime - 0.55) / 1.95);
+    const x = w+16 + (right+20-w-16)*walk;
+    const footfall = walk < 1 ? 2*Math.abs(Math.sin(walk*Math.PI*6)) : 0;
+    drawPrincess(x, finishY-footfall, t, false);
+  }
   drawHero(t, left, stride, deck, flight, sx, sy);
   drawFx(t, left, stride, deck);
   if (active && hitAge >= 0 && hitAge < 0.55) {
@@ -1134,7 +1176,6 @@ function tick() {
 async function begin(fromURL = false) {
   const resume = game.phase === 'paused';
   if (game.phase === 'clear') selectLevel(levelIndex + 1);
-  if (game.phase === 'won') selectLevel(0);
   el('storyCard').hidden = true;
   el('levelSelect').hidden = true;
   const t = resume ? game.heldTime : -CONFIG.countInBeats * beat;
@@ -1180,18 +1221,87 @@ function finish(won) {
   game.phase = nextLevel ? 'clear' : won ? 'won' : 'lost';
   stopBeats();
   cancelAnimationFrame(frame);
+  if (game.phase === 'won') {
+    startVictory();
+    return;
+  }
   paint(game.heldTime, false);
   if (nextLevel) {
     el('status').textContent = 'The Princess whispers, “He plays faster up ahead.”';
     el('action').textContent = 'Start level ' + (levelIndex + 2) + ' →';
   } else {
-    el('status').textContent = won ? 'The drums play on. The hero chooses his own steps.' : "Time’s up! Distance: " + game.steps + ' / ' + level.goalSteps;
-    el('action').textContent = won ? 'Play again ↻' : 'Retry level ↻';
+    el('status').textContent = "Time’s up! Distance: " + game.steps + ' / ' + level.goalSteps;
+    el('action').textContent = 'Retry level ↻';
   }
 }
+// The ending has its own clock. The course timer freezes at the final landing.
+function playVictoryMelody(offset = 0) {
+  if (!audio) return;
+  const song = CONFIG.music[0];
+  const melody = readScore(song, 60 / CONFIG.levels[0].bpm);
+  const clock = audio.currentTime;
+  volume.gain.value = muted ? 0 : 1;
+  for (const note of melody.notes) {
+    const end = note.start + note.duration*0.92;
+    if (note.pitch === 'R' || end <= offset) continue;
+    tone(note.pitch, song.wave, song.gain*(note.accent ? 1.55 : 1),
+      clock + Math.max(0, note.start-offset), clock + end-offset);
+  }
+}
+function startVictory() {
+  game.phase = 'victory';
+  ending.started = performance.now();
+  el('controls').hidden = true;
+  el('shortcuts').hidden = true;
+  el('debug').hidden = true;
+  paint(game.heldTime, false);
+  const stride = (canvas.clientWidth-74) / level.goalSteps;
+  spawnBurst(game.steps + 6/stride, stoneHeights[game.steps]-48, game.heldTime,
+    52, [light, coral, '#9fc4ae'], 2.5, 2.0, 4.1, 1.35);
+  playVictoryMelody();
+  function animate() {
+    const age = Math.min(endingAge(), ending.cardTime);
+    drawScene(game.heldTime+age, false, age);
+    if (age < ending.cardTime) {
+      frame = requestAnimationFrame(animate);
+    } else {
+      game.phase = 'won';
+      el('endingCard').hidden = false;
+      el('replay').focus({ preventScroll: true });
+    }
+  }
+  animate();
+}
+el('replay').addEventListener('click', () => {
+  if (game.phase !== 'won') return;
+  stopBeats();
+  cancelAnimationFrame(frame);
+  Object.assign(game, { phase: 'story', page: 0, steps: 0, jump: null, lastInterval: -1,
+    lastPress: -Infinity, slipped: false, heldTime: 0 });
+  fx.length = 0;
+  impact.at = -Infinity;
+  impact.flash = false;
+  assistUntil = 0;
+  selectLevel(0);
+  makeTerrain();
+  el('endingCard').hidden = true;
+  el('storyCard').hidden = false;
+  el('controls').hidden = false;
+  el('shortcuts').hidden = false;
+  el('levelSelect').hidden = !CONFIG.DEV_LEVEL_SELECT;
+  el('status').textContent = 'Press Space to continue.';
+  el('hint').textContent = '';
+  el('debug').textContent = 'Waiting for a jump…';
+  showStory(0);
+  paint(0, false);
+  el('action').focus({ preventScroll: true });
+});
 document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
 window.addEventListener('resize', () => {
-  if (game.phase !== 'playing') paint(game.heldTime, false);
+  if (inEnding()) {
+    const age = Math.min(endingAge(), ending.cardTime);
+    drawScene(game.heldTime+age, false, age);
+  } else if (game.phase !== 'playing') paint(game.heldTime, false);
 });
 function selectLevel(index) {
   levelIndex = index;
