@@ -8,7 +8,7 @@
 
 | 日期 | 比赛 | 主题 | 作品 | 试玩 |
 |---|---|---|---|---|
-| 2026-12 | Trijam #401 | Intrusive Thoughts | [逆节奏](trijam-401-anti-rhythm/) | （发布后补链接） |
+| 2026-12-06 | Trijam #401 | Intrusive Thoughts | [ANTI-RHYTHM（逆节奏）](trijam-401-anti-rhythm/) | （发布后补链接） |
 
 ## 约定
 
