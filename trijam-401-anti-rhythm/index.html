@@ -34,6 +34,8 @@
   .story-card h2 { max-width: 23em; line-height: 1.3; }
   .story-card p { margin: 0; max-width: 27em; color: var(--paper); }
   #debug { display: block; margin-top: 10px; color: var(--mint); font-variant-numeric: tabular-nums; }
+  .shortcuts { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  #hintToggle { padding: 5px 10px; font-size: 12px; color: var(--mint); }
   .meter { height: 4px; background: #49655e; }
   #progress { background: var(--orange); height: 100%; width: 0; }
   .controls { margin: 16px 0 8px; }
@@ -66,7 +68,9 @@
     <div><h2 id="status" role="status">按空格翻页。</h2><p id="hint"></p></div>
     <button id="action">下一页 →</button>
   </div>
-  <small class="mono">D · 节拍调试</small>
+  <div class="shortcuts"><small class="mono">D · 节拍调试</small>
+    <button id="hintToggle" aria-pressed="false" aria-keyshortcuts="H">H · 跳跃提示 关</button>
+  </div>
   <output id="debug" class="mono" hidden></output>
 </main>
 <script>
@@ -75,9 +79,9 @@
 // ── CONFIG ── HIT_WINDOW 和 airTime 以秒计，乐谱内的时长以拍计。
 const CONFIG = {
   levels: [
-    { name: '教学关', bpm: 80, goalSteps: 12, timeLimit: 16, lure: 0.40, guideEvery: 1 },
-    { name: '魔王关', bpm: 110, goalSteps: 24, timeLimit: 20, lure: 1, guideEvery: 4 },
-    { name: '终章', bpm: 140, goalSteps: 24, timeLimit: 22, lure: 1, guideEvery: 4 }
+    { name: '教学关', bpm: 80, goalSteps: 12, timeLimit: 25, slipSteps: 1, lure: 0.40, guideEvery: 1 },
+    { name: '魔王关', bpm: 110, goalSteps: 24, timeLimit: 20, slipSteps: 2, lure: 1, guideEvery: 4 },
+    { name: '终章', bpm: 140, goalSteps: 24, timeLimit: 22, slipSteps: 2, lure: 1, guideEvery: 4 }
   ],
   // [音高, 持续拍数, 是否重音]。R 占用时间但不发声；每首播完自动从头循环。
   music: [
@@ -98,7 +102,7 @@ const CONFIG = {
       ['F5',0.5,true], ['E5',0.5,false], ['D5',0.5,true], ['E5',0.5,true]
     ] }
   ],
-  airTime: 0.28, HIT_WINDOW: 0.115, slipSteps: 2,
+  airTime: 0.28, HIT_WINDOW: 0.115, assistGaps: 4,
   countInBeats: 3, scheduleAhead: 0.12, schedulerMs: 25
 };
 let levelIndex = 0;
@@ -113,6 +117,9 @@ const el = id => document.getElementById(id);
 const canvas = el('scene');
 const ctx = canvas.getContext('2d');
 const game = { phase: 'story', page: 0, jump: null, steps: 0, start: 0, lastPress: -Infinity, slipped: false, heldTime: 0 };
+let manualHints = false;
+let assistUntil = 0;
+let safeGaps = [];
 let audio, volume, scheduler, queuedThrough, score, muted = false, frame = 0;
 const now = () => audio ? audio.currentTime : performance.now() / 1000;
 const elapsed = () => now() - game.start;
@@ -164,6 +171,46 @@ function nearestAccent(t) {
   return { delta, index };
 }
 const inHitWindow = delta => Math.abs(delta) <= CONFIG.HIT_WINDOW + 1e-9;
+// 每两个重音危险区之间可起跳的连续时间段。相交的窗口合并，末端要留够落地时间。
+function buildSafeGaps() {
+  const gaps = [];
+  const lastTakeoff = level.timeLimit - CONFIG.airTime;
+  let start = 0;
+  for (let lap = 0; lap * score.duration < level.timeLimit; lap++) {
+    for (const offset of score.accents) {
+      const onset = lap * score.duration + offset;
+      if (onset >= level.timeLimit) break;
+      const end = Math.min(lastTakeoff, onset - CONFIG.HIT_WINDOW);
+      if (end > start + 1e-9) gaps.push({ start, end });
+      start = Math.max(start, onset + CONFIG.HIT_WINDOW);
+      if (start >= lastTakeoff) return gaps;
+    }
+  }
+  if (lastTakeoff > start) gaps.push({ start, end: lastTakeoff });
+  return gaps;
+}
+function grantHints(earliest) {
+  const upcoming = safeGaps.filter(gap => gap.end > earliest + 1e-9).slice(0, CONFIG.assistGaps);
+  assistUntil = upcoming.length ? upcoming[upcoming.length - 1].end : 0;
+}
+function autoHintsActive(t) {
+  return (game.phase === 'playing' || game.phase === 'paused') && assistUntil > 0 && t < assistUntil;
+}
+function updateHintControl(t) {
+  const state = manualHints ? '常开' : autoHintsActive(t) ? '援助中' : '关';
+  const label = 'H · 跳跃提示 ' + state;
+  const button = el('hintToggle');
+  if (button.textContent === label) return;
+  button.textContent = label;
+  button.setAttribute('aria-pressed', String(state !== '关'));
+}
+function toggleHints() {
+  const t = game.phase === 'playing' ? elapsed() : game.heldTime;
+  manualHints = !(manualHints || autoHintsActive(t));
+  // 关掉当前提示后，下次摔倒仍可重新触发四个间隙的援助。
+  assistUntil = 0;
+  updateHintControl(t);
+}
 function frequency(pitch) {
   const [, letter, accidental, octave] = /^([A-G])([#b]?)(-?\d+)$/.exec(pitch);
   const semitone = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[letter];
@@ -285,7 +332,9 @@ function step() {
   game.slipped = hit;
   if (game.slipped) {
     game.jump = null;
-    game.steps = Math.max(0, game.steps - CONFIG.slipSteps);
+    game.steps = Math.max(0, game.steps - level.slipSteps);
+    // 本拍输入已用掉，从下一次确实允许起跳的时刻开始计数。
+    grantHints((interval + 1) * beat);
     el('status').textContent = '魔王：“Intrusive thoughts won.”';
   } else {
     game.jump = { start: t };
@@ -298,9 +347,14 @@ function act() {
   else if (['story', 'paused', 'clear', 'won', 'lost'].includes(game.phase)) begin();
 }
 el('action').addEventListener('click', act);
+el('hintToggle').addEventListener('click', () => {
+  toggleHints();
+  el('action').focus({ preventScroll: true });
+});
 window.addEventListener('keydown', event => {
+  if (event.code === 'KeyH' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) toggleHints();
   if (event.code === 'KeyD' && !event.repeat) el('debug').hidden = !el('debug').hidden;
-  if (event.code !== 'Space' || event.target === el('sound')) return;
+  if (event.code !== 'Space' || [el('sound'), el('hintToggle')].includes(event.target)) return;
   event.preventDefault();
   if (!event.repeat) act();
 });
@@ -357,15 +411,16 @@ function runner(x, y, jumping, fallen) {
 function drawVoices(w, h, t, phase, pulse, accent) {
   const index = Math.floor(t / beat);
   const temptation = inHitWindow(accent.delta);
-  const guide = !temptation && index % level.guideEvery === 0;
+  const hold = phase >= 0.68 && index % level.guideEvery === 0;
+  const canJump = !game.jump && index !== game.lastInterval && t + CONFIG.airTime <= level.timeLimit;
+  const jumpHint = canJump && (manualHints || autoHintsActive(t));
   ctx.save();
   ctx.globalAlpha = pulse * level.lure * 0.85;
   ctx.strokeStyle = coral;
   ctx.lineWidth = 3 + level.lure * 9;
   ctx.strokeRect(0, 0, w, h);
-  if (t >= 0 && (temptation || guide)) {
-    const early = phase < 0.68;
-    const words = temptation ? ['按啊…', '就按一下…'][accent.index % 2] : early ? '就是现在' : '忍住';
+  if (t >= 0 && (temptation || hold || jumpHint)) {
+    const words = temptation ? ['按啊…', '就按一下…'][accent.index % 2] : hold ? '忍住' : '就是现在';
     const x = temptation ? w * 0.7 : w * 0.30;
     const y = h * 0.23 - phase * 6;
     ctx.globalAlpha = temptation ? 0.6 + 0.4 * level.lure : 1;
@@ -379,6 +434,26 @@ function drawVoices(w, h, t, phase, pulse, accent) {
   }
   ctx.restore();
 }
+// 太阳在重音处达到 1.25 倍；lure 控制闪亮程度、光晕和外环的扩张。
+function drawSun(x, y, restRadius, pulse) {
+  const radius = restRadius * (1 + 0.25 * pulse);
+  const flash = pulse * (0.5 + 0.5 * level.lure);
+  const color = flash > 0
+    ? 'rgb(255,' + Math.round(128 + 118 * flash) + ',' + Math.round(84 + 132 * flash) + ')'
+    : coral;
+  const ring = radius + 7 + 12 * pulse * level.lure;
+  circle(x, y, ring + 2, flash > 0.25 ? light : '#798f7f');
+  circle(x, y, ring, '#a8bfa9');
+  ctx.save();
+  ctx.shadowColor = '#fff2a6';
+  ctx.shadowBlur = 0.55 * restRadius * flash;
+  circle(x, y, radius, color);
+  ctx.restore();
+  for (let i = 1; i <= 5; i++) {
+    const dy = radius * (0.13 + i * 0.13), half = Math.sqrt(radius * radius - dy * dy);
+    rect(x-half,y+dy,2*half,1+i*0.55,'#a8bfa9');
+  }
+}
 function drawScene(t, active) {
   const w = canvas.clientWidth, h = canvas.clientHeight;
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -391,14 +466,7 @@ function drawScene(t, active) {
   const accent = nearestAccent(t);
   const pulse = active && t >= 0 ? Math.max(0, 1 - Math.abs(accent.delta) / CONFIG.HIT_WINDOW) : 0;
   const sx = w * 0.7, sy = h * 0.36, radius = Math.min(w * 0.12, h * 0.27);
-  circle(sx,sy,radius + (7 + pulse * 10) + 2,'#798f7f');
-  circle(sx,sy,radius + (7 + pulse * 10),'#a8bfa9');
-  circle(sx,sy,radius + pulse * (3 + level.lure * 12),coral);
-  // 唱片沟槽和远景楼群位于桥面后方。
-  for (let i = 1; i <= 5; i++) {
-    const y = radius * (0.13 + i * 0.13), half = Math.sqrt(radius * radius - y * y);
-    rect(sx-half,sy+y,2*half,1+i*0.55,'#a8bfa9');
-  }
+  drawSun(sx, sy, radius, pulse);
   const deck = h * 0.76;
   skyline(w,h,deck,'#91ab99',34,2);
   skyline(w,h*0.68,deck,'#748f82',47,9);
@@ -428,6 +496,7 @@ function drawScene(t, active) {
 }
 function paint(t, active) {
   drawScene(t, active);
+  updateHintControl(t);
   el('distance').textContent = game.steps + ' / ' + level.goalSteps;
   el('timer').textContent = Math.max(0, level.timeLimit - Math.max(0,t)).toFixed(1) + ' s';
   el('progress').style.width = (100 * game.steps / level.goalSteps) + '%';
@@ -455,9 +524,11 @@ async function begin() {
   await enableAudio();
   if (!resume) {
     Object.assign(game, { steps: 0, jump: null, lastInterval: -1, lastPress: -Infinity, slipped: false });
+    assistUntil = 0;
+    if (levelIndex === 0) grantHints(0);
     el('debug').textContent = '等待跳跃输入…';
   }
-  el('hint').textContent = '按空格或点按钮跳一格。踩中重音退 ' + CONFIG.slipSteps + ' 格，落地后才能再跳。';
+  el('hint').textContent = '按空格或点按钮跳一格。踩中重音退 ' + level.slipSteps + ' 格，落地后才能再跳。';
   game.phase = 'playing';
   game.start = now() - t;
   el('action').textContent = '跳跃 · 空格';
@@ -500,6 +571,7 @@ function selectLevel(index) {
   level = CONFIG.levels[index];
   beat = 60 / level.bpm;
   score = readScore(CONFIG.music[index]);
+  safeGaps = buildSafeGaps();
   el('tempo').textContent = level.bpm + ' BPM';
   el('levelName').textContent = (index + 1) + ' / ' + CONFIG.levels.length + ' · ' + level.name;
 }
