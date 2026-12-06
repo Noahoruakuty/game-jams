@@ -25,7 +25,10 @@
   .readout { padding: 10px 16px; font-size: 14px; }
   .readout b { font-weight: 650; color: var(--mint); font-variant-numeric: tabular-nums; }
   canvas { width: 100%; height: clamp(170px, 32vh, 330px); display: block; background: #a8bfa9; }
-  .stage { position: relative; }
+  .stage { position: relative; overflow: hidden; }
+  .stage.danger::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+    box-shadow: inset 0 0 clamp(20px, 5vw, 48px) 8px rgba(250,120,78,0.25); }
+  #action.tempted { transform: scale(var(--beat-scale)); box-shadow: 0 0 var(--beat-glow) var(--orange); }
   .story-card { position: absolute; inset: 0; display: grid; align-content: center; gap: 8px;
     padding: 12px clamp(16px, 5vw, 56px); background: linear-gradient(90deg, #102527fa 20%, #102527dc 62%, #10252748); }
   .story-card[hidden], #debug[hidden] { display: none; }
@@ -42,7 +45,7 @@
   p { margin: 5px 0 0; color: #c3d2c4; font-size: 15px; line-height: 1.55; }
   #action { flex: none; background: var(--orange); border: 1px solid var(--orange); color: #182726; min-width: 150px;
     padding: 13px 22px; font: 750 17px system-ui, sans-serif; touch-action: manipulation; user-select: none; }
-  #action:active { transform: translateY(1px); }
+  #action:active { translate: 0 1px; }
   @media (max-width: 590px) {
     .heading { margin: 16px 0 12px; flex-wrap: wrap; gap: 4px 16px; }
     .readout { flex-wrap: wrap; gap: 4px 12px; }
@@ -56,7 +59,7 @@
   <div class="heading"><h1>ANTI-RHYTHM</h1><span class="tempo mono" id="tempo"></span></div>
   <section class="instrument" aria-label="Bridge course">
     <div class="readout"><b id="levelName"></b><span>Distance <b id="distance"></b></span><span>Time <b id="timer"></b></span></div>
-    <div class="stage">
+    <div class="stage" id="stage">
       <canvas id="scene" aria-label="Jump across the bridge to the flag. The Demon King calls on strong beats. The Princess offers hints in the gaps."></canvas>
       <div class="story-card" id="storyCard" aria-live="polite">
         <span class="mono" id="storyPage"></span><h2 id="storyTitle"></h2><p id="storyText"></p>
@@ -80,8 +83,8 @@
 const CONFIG = {
   levels: [
     { name: 'Tutorial', bpm: 80, goalSteps: 12, timeLimit: 25, slipSteps: 1, lure: 0.40, guideEvery: 1 },
-    { name: 'Demon King', bpm: 110, goalSteps: 24, timeLimit: 60, slipSteps: 2, lure: 1, guideEvery: 4 },
-    { name: 'Finale', bpm: 140, goalSteps: 24, timeLimit: 22, slipSteps: 2, lure: 1, guideEvery: 4 }
+    { name: 'Demon King', bpm: 110, goalSteps: 12, timeLimit: 60, slipSteps: 2, lure: 1, guideEvery: 4 },
+    { name: 'Finale', bpm: 140, goalSteps: 12, timeLimit: 60, slipSteps: 2, lure: 1, guideEvery: 4 }
   ],
   // [音高, 持续拍数, 是否重音]。R 占用时间但不发声；每首播完自动从头循环。
   music: [
@@ -119,6 +122,7 @@ const el = id => document.getElementById(id);
 const canvas = el('scene');
 const ctx = canvas.getContext('2d');
 const game = { phase: 'story', page: 0, jump: null, steps: 0, start: 0, lastPress: -Infinity, slipped: false, heldTime: 0 };
+const impact = { at: -Infinity, step: 0, flash: false };
 let manualHints = false;
 let assistUntil = 0;
 let safeGaps = [];
@@ -335,6 +339,7 @@ function step() {
   if (game.slipped) {
     game.jump = null;
     game.steps = Math.max(0, game.steps - level.slipSteps);
+    Object.assign(impact, { at: t, step: game.steps, flash: true });
     // 本拍输入已用掉，从下一次确实允许起跳的时刻开始计数。
     grantHints((interval + 1) * beat);
     el('status').textContent = demonTaunts[Math.floor(Math.random() * demonTaunts.length)];
@@ -396,8 +401,8 @@ function skyline(w, h, base, color, spacing, seed) {
     if (i % 3 === 0) rect(x + 3, base - height - 7, spacing * 0.45, 8, color);
   }
 }
-function runner(x, y, jumping, fallen) {
-  ctx.save(); ctx.translate(x, y - jumping * 26); ctx.scale(0.86, 0.86);
+function runner(x, y, jumping, fallen, stretchX = 1, stretchY = 1) {
+  ctx.save(); ctx.translate(x, y - jumping * 26); ctx.scale(0.86 * stretchX, 0.86 * stretchY);
   if (fallen) ctx.rotate(-0.65);
   ctx.lineCap = 'round';
   line(-2,-18,-8,-9,ink,6); line(-8,-9,-14,-2,ink,5);
@@ -408,6 +413,33 @@ function runner(x, y, jumping, fallen) {
   circle(3,-39,7,ink); rect(2,-41,8,3,light);
   line(-2,-34,-13,-37,coral,4);
   ctx.restore();
+}
+// 在同一条抛物线上采样两次，脚底作为挤压拉伸的锚点。
+function drawHero(t, left, stride, floor) {
+  const x = left + game.steps * stride;
+  if (!game.jump) {
+    const sinceLanding = t - game.lastPress - CONFIG.airTime;
+    const squash = !game.slipped && sinceLanding >= 0 && game.phase === 'playing'
+      ? Math.max(0, 1 - sinceLanding / 0.10) : 0;
+    runner(x, floor, 0, game.slipped && t - impact.at < 0.22, 1 + 0.2*squash, 1 - 0.2*squash);
+    return;
+  }
+  const flight = Math.max(0, Math.min(1, (t - game.jump.start) / CONFIG.airTime));
+  function pose(progress) {
+    const launch = Math.max(0, 1 - 4*progress);
+    const land = Math.max(0, 4*progress - 3);
+    runner(x + progress*stride, floor, 4*progress*(1-progress), false,
+      1 - 0.15*launch + 0.2*land, 1 + 0.2*launch - 0.2*land);
+  }
+  ctx.save();
+  for (let i = 2; i >= 1; i--) {
+    const past = flight - i*0.12;
+    if (past < 0) continue;
+    ctx.globalAlpha = i === 2 ? 0.13 : 0.28;
+    pose(past);
+  }
+  ctx.restore();
+  pose(flight);
 }
 // 魔王浮字与输入判定共用同一重音窗口；公主只在窗口外提示。
 function drawVoices(w, h, t, phase, pulse, accent) {
@@ -436,16 +468,41 @@ function drawVoices(w, h, t, phase, pulse, accent) {
   }
   ctx.restore();
 }
-// 太阳在重音处达到 1.25 倍；lure 控制闪亮程度、光晕和外环的扩张。
-function drawSun(x, y, restRadius, pulse) {
-  const radius = restRadius * (1 + 0.25 * pulse);
+// 波纹只从已经响起的重音向外扩散，密集的半拍重音可以与上一组波纹共存。
+function drawWaves(x, y, radius, t, accent) {
+  const count = score.accents.length;
+  const latest = accent.index - (accent.delta < 0 ? 1 : 0);
+  let eyeFlash = 0;
+  ctx.save();
+  ctx.strokeStyle = coral;
+  for (let i = latest; i >= 0; i--) {
+    const onset = Math.floor(i / count)*score.duration + score.accents[i % count];
+    const age = t - onset;
+    if (age >= 0.38) break;
+    eyeFlash = Math.max(eyeFlash, 1 - age / 0.11);
+    const rings = level.lure < 0.7 ? 1 : 2;
+    for (let j = 0; j < rings; j++) {
+      const progress = (age - j*0.055) / 0.32;
+      if (progress < 0 || progress >= 1) continue;
+      ctx.globalAlpha = (1-progress)*(0.5 + 0.5*level.lure)*(1 - j*0.3);
+      ctx.lineWidth = (2 + level.lure)*(1 - 0.5*progress);
+      ctx.beginPath();
+      ctx.arc(x, y, radius*(1.16 + progress*(0.48 + 0.32*level.lure)), 0, 2*Math.PI);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+  return eyeFlash;
+}
+function drawSun(x, y, restRadius, pulse, eyeFlash) {
+  const radius = restRadius * (1 + 0.15 * pulse);
   const flash = pulse * (0.5 + 0.5 * level.lure);
   const color = flash > 0
     ? 'rgb(255,' + Math.round(128 + 118 * flash) + ',' + Math.round(84 + 132 * flash) + ')'
     : coral;
-  const ring = radius + 7 + 12 * pulse * level.lure;
-  circle(x, y, ring + 2, flash > 0.25 ? light : '#798f7f');
-  circle(x, y, ring, '#a8bfa9');
+  // 静止时保留唱片外缘，波纹始终画在外缘以外。
+  ctx.beginPath(); ctx.arc(x, y, radius + 6, 0, 2*Math.PI);
+  ctx.strokeStyle = '#798f7f'; ctx.lineWidth = 2; ctx.stroke();
   ctx.save();
   ctx.shadowColor = '#fff2a6';
   ctx.shadowBlur = 0.55 * restRadius * flash;
@@ -454,6 +511,19 @@ function drawSun(x, y, restRadius, pulse) {
   for (let i = 1; i <= 5; i++) {
     const dy = radius * (0.13 + i * 0.13), half = Math.sqrt(radius * radius - dy * dy);
     rect(x-half,y+dy,2*half,1+i*0.55,'#a8bfa9');
+  }
+  if (eyeFlash > 0) {
+    ctx.save();
+    ctx.globalAlpha = eyeFlash*(0.65 + 0.35*level.lure);
+    ctx.fillStyle = ink;
+    for (const side of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(x + side*radius*0.41, y - radius*0.20);
+      ctx.lineTo(x + side*radius*0.10, y - radius*0.04);
+      ctx.lineTo(x + side*radius*0.31, y + radius*0.03);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
   }
 }
 function drawScene(t, active) {
@@ -467,8 +537,23 @@ function drawScene(t, active) {
   const phase = ((t / beat) % 1 + 1) % 1;
   const accent = nearestAccent(t);
   const pulse = active && t >= 0 ? Math.max(0, 1 - Math.abs(accent.delta) / CONFIG.HIT_WINDOW) : 0;
+  const danger = active && t >= 0 && inHitWindow(accent.delta);
+  el('stage').classList.toggle('danger', danger);
+  const action = el('action');
+  action.classList.toggle('tempted', pulse > 0);
+  if (pulse > 0) {
+    action.style.setProperty('--beat-scale', String(1 + 0.08*pulse));
+    action.style.setProperty('--beat-glow', (18*pulse) + 'px');
+  }
+  const hitAge = t - impact.at;
+  ctx.save();
+  if (active && hitAge >= 0 && hitAge < 0.15) {
+    const amplitude = 5*(1 - hitAge/0.15);
+    ctx.translate(amplitude*Math.cos(120*hitAge), amplitude*Math.sin(170*hitAge));
+  }
   const sx = w * 0.7, sy = h * 0.36, radius = Math.min(w * 0.12, h * 0.27);
-  drawSun(sx, sy, radius, pulse);
+  const eyes = active && t >= 0 ? drawWaves(sx, sy, radius, t, accent) : 0;
+  drawSun(sx, sy, radius, pulse, eyes);
   const deck = h * 0.76;
   skyline(w,h,deck,'#91ab99',34,2);
   skyline(w,h*0.68,deck,'#748f82',47,9);
@@ -477,9 +562,10 @@ function drawScene(t, active) {
     line(x,deck-27,x+115,deck-27,'#536f65',1);
   }
   rect(0,deck-2,w,5,light); rect(0,deck+3,w,h-deck,ink);
+  const truss = danger ? coral : '#466360';
   for (let x = -40; x < w; x += 49) {
-    line(x,deck+10,x+24,h-4,'#466360',2);
-    line(x+24,h-4,x+49,deck+10,'#466360',2);
+    line(x,deck+10,x+24,h-4,truss,2);
+    line(x+24,h-4,x+49,deck+10,truss,2);
   }
   const left = 24, right = w - 32;
   for (let i = 0; i <= level.goalSteps; i++) {
@@ -490,11 +576,23 @@ function drawScene(t, active) {
   for (let row = 0; row < 3; row++) for (let col = 0; col < 4; col++) {
     rect(right+col*5,deck-50+row*5,5,5,(row+col)%2 ? light : ink);
   }
-  const age = t - game.lastPress;
-  const flight = game.jump ? Math.min(1, Math.max(0, age / CONFIG.airTime)) : 0;
-  const position = game.steps + flight;
-  runner(left+(right-left)*position/level.goalSteps,deck-2,4*flight*(1-flight),game.slipped && age < 0.22);
+  const stride = (right-left) / level.goalSteps;
+  drawHero(t, left, stride, deck-2);
+  if (active && hitAge >= 0 && hitAge < 0.55) {
+    ctx.save();
+    ctx.globalAlpha = 1 - hitAge/0.55;
+    ctx.textAlign = 'center'; ctx.font = 'bold 18px ui-monospace, monospace';
+    const x = left + impact.step*stride, y = deck - 53 - 32*hitAge;
+    ctx.lineWidth = 3; ctx.strokeStyle = ink; ctx.strokeText('-1', x, y);
+    ctx.fillStyle = coral; ctx.fillText('-1', x, y);
+    ctx.restore();
+  }
+  ctx.restore();
   if (active) drawVoices(w, h, t, phase, pulse, accent);
+  if (active && impact.flash) {
+    rect(0, 0, w, h, 'rgba(250,120,78,0.25)');
+    impact.flash = false;
+  }
 }
 function paint(t, active) {
   drawScene(t, active);
@@ -526,6 +624,8 @@ async function begin() {
   await enableAudio();
   if (!resume) {
     Object.assign(game, { steps: 0, jump: null, lastInterval: -1, lastPress: -Infinity, slipped: false });
+    impact.at = -Infinity;
+    impact.flash = false;
     assistUntil = 0;
     if (levelIndex === 0) grantHints(0);
     el('debug').textContent = 'Waiting for a jump…';
