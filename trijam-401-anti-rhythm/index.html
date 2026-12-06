@@ -28,6 +28,7 @@
   .stage { position: relative; overflow: hidden; }
   .stage.danger::after { content: ""; position: absolute; inset: 0; pointer-events: none;
     box-shadow: inset 0 0 clamp(20px, 5vw, 48px) 8px rgba(250,120,78,0.25); }
+  .stage.faint.danger::after { opacity: 0.5; }
   #action.tempted { transform: scale(var(--beat-scale)); box-shadow: 0 0 var(--beat-glow) var(--orange); }
   .story-card { position: absolute; inset: 0; display: grid; align-content: center; gap: 8px;
     padding: 12px clamp(16px, 5vw, 56px); background: linear-gradient(90deg, #102527fa 20%, #102527dc 62%, #10252748); }
@@ -82,9 +83,9 @@
 // ── CONFIG ── HIT_WINDOW 和 airTime 以秒计，乐谱内的时长以拍计。
 const CONFIG = {
   levels: [
-    { name: 'Tutorial', bpm: 80, goalSteps: 12, timeLimit: 25, slipSteps: 1, lure: 0.40, guideEvery: 1 },
-    { name: 'Demon King', bpm: 110, goalSteps: 12, timeLimit: 60, slipSteps: 2, lure: 1, guideEvery: 4 },
-    { name: 'Finale', bpm: 140, goalSteps: 12, timeLimit: 60, slipSteps: 2, lure: 1, guideEvery: 4 }
+    { name: 'Tutorial', bpm: 80, goalSteps: 12, timeLimit: 25, dangerCue: 'full', slipSteps: 1, lure: 0.40, guideEvery: 1 },
+    { name: 'Demon King', bpm: 110, goalSteps: 12, timeLimit: 15, dangerCue: 'faint', slipSteps: 2, lure: 1, guideEvery: 4 },
+    { name: 'Finale', bpm: 140, goalSteps: 12, timeLimit: 15, dangerCue: 'deceptive', slipSteps: 2, lure: 1, guideEvery: 4 }
   ],
   // [音高, 持续拍数, 是否重音]。R 占用时间但不发声；每首播完自动从头循环。
   music: [
@@ -100,9 +101,9 @@ const CONFIG = {
     ] },
     { wave: 'square', gain: 0.10, bass: { wave: 'triangle', pitches: ['A2','E2'], gain: 0.13 }, notes: [
       ['A4',0.5,true], ['A4',0.5,false], ['C5',0.5,false], ['A4',0.5,true],
-      ['E5',0.5,false], ['D5',0.5,true], ['C5',0.5,false], ['B4',0.5,false],
-      ['A4',0.5,true], ['C5',0.5,false], ['E5',0.5,true], ['G5',0.5,false],
-      ['F5',0.5,true], ['E5',0.5,false], ['D5',0.5,true], ['E5',0.5,true]
+      ['E5',0.5,false], ['D5',0.5,false], ['C5',0.5,true], ['B4',0.5,false],
+      ['A4',0.5,true], ['C5',0.5,false], ['E5',0.5,false], ['G5',0.5,false],
+      ['F5',0.5,true], ['E5',0.5,false], ['D5',0.5,false], ['E5',0.5,false]
     ] }
   ],
   airTime: 0.28, HIT_WINDOW: 0.115, assistGaps: 4,
@@ -126,6 +127,8 @@ const impact = { at: -Infinity, step: 0, flash: false };
 let manualHints = false;
 let assistUntil = 0;
 let safeGaps = [];
+const hiddenAccents = new Set();
+const falseFlashes = [];
 let audio, volume, scheduler, queuedThrough, score, muted = false, frame = 0;
 const now = () => audio ? audio.currentTime : performance.now() / 1000;
 const elapsed = () => now() - game.start;
@@ -194,6 +197,31 @@ function buildSafeGaps() {
   }
   if (lastTakeoff > start) gaps.push({ start, end: lastTakeoff });
   return gaps;
+}
+// Roll once per attempt so each cue stays consistent across frames and pauses.
+function prepareDangerCues() {
+  hiddenAccents.clear();
+  falseFlashes.length = 0;
+  if (level.dangerCue !== 'deceptive') return;
+  for (let lap = 0; lap * score.duration < level.timeLimit; lap++) {
+    for (const [i, offset] of score.accents.entries()) {
+      if (lap * score.duration + offset >= level.timeLimit) break;
+      if (Math.random() < 0.30) hiddenAccents.add(lap * score.accents.length + i);
+    }
+  }
+  // Place a brief false flash strictly inside every third to fifth safe gap.
+  for (let i = 2 + Math.floor(Math.random()*3); i < safeGaps.length; i += 3 + Math.floor(Math.random()*3)) {
+    const { start, end } = safeGaps[i];
+    const middle = (start + end) / 2;
+    const halfWidth = Math.min(0.055, (end - start) / 4);
+    falseFlashes.push({ start: middle - halfWidth, end: middle + halfWidth });
+  }
+}
+function showDangerCue(t, accent) {
+  const realHit = inHitWindow(accent.delta);
+  if (level.dangerCue !== 'deceptive') return realHit;
+  if (realHit) return !hiddenAccents.has(accent.index);
+  return falseFlashes.some(flash => t >= flash.start && t < flash.end);
 }
 function grantHints(earliest) {
   const upcoming = safeGaps.filter(gap => gap.end > earliest + 1e-9).slice(0, CONFIG.assistGaps);
@@ -449,10 +477,12 @@ function drawVoices(w, h, t, phase, pulse, accent) {
   const canJump = !game.jump && index !== game.lastInterval && t + CONFIG.airTime <= level.timeLimit;
   const jumpHint = canJump && (manualHints || autoHintsActive(t));
   ctx.save();
-  ctx.globalAlpha = pulse * level.lure * 0.85;
-  ctx.strokeStyle = coral;
-  ctx.lineWidth = 3 + level.lure * 9;
-  ctx.strokeRect(0, 0, w, h);
+  if (level.dangerCue === 'full') {
+    ctx.globalAlpha = pulse * level.lure * 0.85;
+    ctx.strokeStyle = coral;
+    ctx.lineWidth = 3 + level.lure * 9;
+    ctx.strokeRect(0, 0, w, h);
+  }
   if (t >= 0 && (temptation || hold || jumpHint)) {
     const words = temptation ? demonLures[accent.index % demonLures.length] : hold ? 'Hold it…' : 'Now!';
     const x = temptation ? w * 0.7 : w * 0.30;
@@ -537,7 +567,7 @@ function drawScene(t, active) {
   const phase = ((t / beat) % 1 + 1) % 1;
   const accent = nearestAccent(t);
   const pulse = active && t >= 0 ? Math.max(0, 1 - Math.abs(accent.delta) / CONFIG.HIT_WINDOW) : 0;
-  const danger = active && t >= 0 && inHitWindow(accent.delta);
+  const danger = active && t >= 0 && showDangerCue(t, accent);
   el('stage').classList.toggle('danger', danger);
   const action = el('action');
   action.classList.toggle('tempted', pulse > 0);
@@ -562,7 +592,7 @@ function drawScene(t, active) {
     line(x,deck-27,x+115,deck-27,'#536f65',1);
   }
   rect(0,deck-2,w,5,light); rect(0,deck+3,w,h-deck,ink);
-  const truss = danger ? coral : '#466360';
+  const truss = danger && level.dangerCue !== 'faint' ? coral : '#466360';
   for (let x = -40; x < w; x += 49) {
     line(x,deck+10,x+24,h-4,truss,2);
     line(x+24,h-4,x+49,deck+10,truss,2);
@@ -624,6 +654,7 @@ async function begin() {
   await enableAudio();
   if (!resume) {
     Object.assign(game, { steps: 0, jump: null, lastInterval: -1, lastPress: -Infinity, slipped: false });
+    prepareDangerCues();
     impact.at = -Infinity;
     impact.flash = false;
     assistUntil = 0;
@@ -674,6 +705,7 @@ function selectLevel(index) {
   beat = 60 / level.bpm;
   score = readScore(CONFIG.music[index]);
   safeGaps = buildSafeGaps();
+  el('stage').classList.toggle('faint', level.dangerCue === 'faint');
   el('tempo').textContent = level.bpm + ' BPM';
   el('levelName').textContent = (index + 1) + ' / ' + CONFIG.levels.length + ' · ' + level.name;
 }
