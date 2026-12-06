@@ -3,7 +3,7 @@
 - 比赛：https://itch.io/jam/trijam-401
 - 主题：Intrusive Thoughts
 - 截止：2026-12-07 10:00 UTC（北京时间 18:00）
-- 试玩：（发布后补）
+- 试玩：https://noahoruakuty.itch.io/anti-rhythm
 
 ## 玩法
 
