@@ -9,6 +9,7 @@
 | 日期 | 比赛 | 主题 | 作品 | 试玩 |
 |---|---|---|---|---|
 | 2026-12-06 | Trijam #401 | Intrusive Thoughts | [ANTI-RHYTHM（逆节奏）](trijam-401-anti-rhythm/) | [itch.io](https://noahoruakuty.itch.io/anti-rhythm) |
+| 2026-12-12 | Trijam #402 | Paper World | [Running eraser](trijam-402-running-eraser/) | [itch.io](https://noahoruakuty.itch.io/running-eraser) |
 
 ## 约定
 
